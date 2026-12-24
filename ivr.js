@@ -1,0 +1,262 @@
+const env = process.env;
+const API = 'https://generativelanguage.googleapis.com/v1beta/';
+const phoneOf = v => (String(v || '').match(/sip:\+?(\d+)@/) || [])[1]?.replace(/^972/, '0') || '';
+const ADMIN = String(env.ADMIN_PHONE || '').replace(/\D/g, '');
+const VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus'];
+const MOODS = [['רגיל', 'ידידותי וענייני'], ['עצבני', 'עצבני וחסר סבלנות, רוטן ומתלונן, בלי קללות'], ['שמח', 'שמח ונלהב'], ['רגוע', 'רגוע ואיטי'], ['ציני', 'ציני ועוקצני'], ['רשמי', 'רשמי ומנומס']];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} }) => {
+  let keyNo = 0, models;
+  async function gem(path, body) {
+    let err = 'אין מפתח';
+    for (let i = 0; i < KEYS.length; i++) {
+      const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyNo % KEYS.length] }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+      const d = await r.json();
+      if (r.ok) return d;
+      err = d.error?.message || r.status;
+      keyNo++;
+    }
+    throw new Error(err);
+  }
+  const cache = new Map();
+  async function tts(text) {
+    if (cache.has(text)) return cache.get(text);
+    models ||= (await gem('models?pageSize=1000')).models.map(m => m.name);
+    const model = env.TTS_MODEL ? 'models/' + env.TTS_MODEL : models.filter(n => /flash.*tts/.test(n)).sort().pop();
+    const d = await gem(model + ':generateContent', { contents: [{ parts: [{ text: 'קרא בקול ברור: ' + text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } } } });
+    const pcm = Buffer.from(d.candidates[0].content.parts[0].inlineData.data, 'base64');
+    cache.set(text, pcm);
+    return pcm;
+  }
+  async function transcribe(samples) {
+    const wav = Buffer.alloc(44 + samples.length * 2);
+    wav.write('RIFF'); wav.writeUInt32LE(36 + samples.length * 2, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24);
+    wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(samples.length * 2, 40);
+    samples.forEach((v, i) => wav.writeInt16LE(v, 44 + i * 2));
+    const d = await gem('models/' + (env.SEARCH_MODEL || 'gemini-flash-latest') + ':generateContent', { contents: [{ parts: [{ text: 'תמלל בדיוק את ההקלטה. החזר רק את התמלול.' }, { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }] }] });
+    return (d.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+  }
+
+  // המשתמשים נשמרים בקובץ בימות, כי הדיסק של Render נמחק
+  const yemot = async (cmd, p) => (await fetch('https://www.call2all.co.il/ym/api/' + cmd, { method: 'POST', body: new URLSearchParams({ token: env.YEMOT_TOKEN, what: 'ivr2:/botusers.txt', ...p }) })).json();
+  const load = async () => {
+    const r = await yemot('GetTextFile');
+    if (r.responseStatus !== 'OK' && !/not exist|not found|לא קיים/i.test(r.message || '')) throw new Error('ימות: ' + r.message);
+    return r.contents ? JSON.parse(r.contents) : {};
+  };
+  let queue = Promise.resolve();
+  const update = (phone, data) => (queue = queue.catch(() => {}).then(async () => {
+    const all = await load();
+    all[phone] = { ...all[phone], ...(typeof data === 'function' ? data(all[phone] || {}) : data) };
+    const r = await yemot('UploadTextFile', { contents: JSON.stringify(all) });
+    if (r.responseStatus !== 'OK') throw new Error('שמירה בימות נכשלה: ' + r.message);
+  }));
+
+  const alive = c => { if (c.dead) throw new Error('נותק'); };
+  async function say(c, text) {
+    alive(c);
+    const pcm = await tts(text);
+    c.out.length = 0;
+    for (let i = 0; i + 6 <= pcm.length; i += 6) c.out.push((c.pt === 8 ? alawEnc : ulawEnc)(pcm.readInt16LE(i)));
+    while (c.out.length && !c.keys.length) { await sleep(50); alive(c); }
+    c.out.length = 0;
+  }
+  async function key(c, prompt) {
+    c.keys.length = 0;
+    for (let tries = 0; tries < 3; tries++) {
+      await say(c, prompt);
+      for (let t = 0; t < 120; t++) { if (c.keys.length) return c.keys.shift(); await sleep(50); alive(c); }
+    }
+    throw new Error('אין הקשה');
+  }
+  async function number(c, prompt) {
+    let n = '', k = await key(c, prompt);
+    while (k !== '#' && n.length < 4) {
+      n += k;
+      for (let t = 0; t < 100 && !c.keys.length; t++) { await sleep(50); alive(c); }
+      k = c.keys.shift() || '#';
+    }
+    return Number(n) || 0;
+  }
+  async function ask(c, prompt) {
+    for (let tries = 0; tries < 3; tries++) {
+      await say(c, prompt);
+      c.keys.length = 0;
+      const rec = c.rec = [];
+      let quiet = 0, heard = false;
+      for (let t = 0; t < 100 && !c.keys.length && !(heard && quiet > 20); t++) {
+        const from = rec.length;
+        await sleep(100); alive(c);
+        const loud = rec.slice(from).some(v => Math.abs(v) > 900);
+        heard ||= loud; quiet = loud ? 0 : quiet + 1;
+      }
+      c.rec = null;
+      const text = heard ? await transcribe(rec) : '';
+      if (text && await key(c, `נקלט: ${text}. לאישור הקש 1, להקלטה מחדש הקש 2.`) === '1') return text;
+    }
+    throw new Error('לא נקלט');
+  }
+
+  const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
+  const left = u => (CFG.dailyMinutes || 10) * 60 + day(u).bonus - day(u).used;
+
+  // כלים לשליחת הודעה דרך Gemini
+  async function message(c, f) {
+    const args = f.args || {};
+    const all = await load();
+    const users = Object.entries(all).filter(([p, u]) => u.status === 'ok' && u.name && p !== c.phone);
+    if (ADMIN && ADMIN !== c.phone && !users.some(([p]) => p === ADMIN)) users.push([ADMIN, { name: 'המנהל' }]);
+    c.ids ||= [];
+    const id = p => (c.ids.includes(p) ? c.ids.indexOf(p) : c.ids.push(p) - 1) + 1;
+    if (f.name === 'find_user') {
+      const words = String(args.name || '').split(/\s+/).filter(Boolean);
+      return users.filter(([, u]) => words.some(w => u.name.includes(w))).slice(0, 5).map(([p, u]) => ({ id: id(p), name: u.name }));
+    }
+    if (f.name === 'prepare_message') {
+      const to = users.find(([p]) => p === c.ids[args.id - 1]);
+      if (!to || !args.text) return 'משתמש או הודעה חסרים.';
+      c.draft = { to: to[0], text: String(args.text).slice(0, 500) };
+      c.answer = '';
+      return 'הקרא למתקשר את הנמען ואת ההודעה ושאל אם לשלוח. רק אחרי שאישר הפעל send_message.';
+    }
+    if (!c.draft || !c.answer.trim() || /(^|\s)(לא|אל|בטל)(\s|$|[.,!])/.test(c.answer)) return 'לא נשלח. המתקשר עדיין לא אישר. שאל אותו שוב.';
+    const { to, text } = c.draft;
+    c.draft = null;
+    const from = all[c.phone]?.name || 'המנהל';
+    await update(to, u => ({ msgs: [...(u.msgs || []), { from, text }].slice(-10) }));
+    return 'ההודעה נשלחה.';
+  }
+
+  async function settings(c, u) {
+    const save = async (k, v) => { u.pref = { ...u.pref, [k]: v }; await update(c.phone, { pref: u.pref }); await say(c, 'נשמר.'); };
+    const pick = async (k, prompt, values) => {
+      const v = values[await key(c, prompt) - 1];
+      if (v !== undefined) await save(k, v);
+    };
+    const k = await key(c, 'לשפה הקש 1. לאורך תשובות 2. לחיפוש באינטרנט 3. לקטיעת הבוט 4. ליצירתיות 5. לזמן המתנה 6. להנחיה אישית 7. לשם הבוט 8. למשפט פתיחה 9.');
+    if (k === '1') await pick('lang', 'לעברית הקש 1. לאנגלית 2. ליידיש 3.', ['עברית', 'אנגלית', 'יידיש']);
+    if (k === '2') await pick('len', 'לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.', ['משפט אחד', 'עד שלושה משפטים', 'מפורט']);
+    if (k === '3') await pick('search', 'להפעלה הקש 1. לכיבוי 2.', [true, false]);
+    if (k === '4') await pick('interrupt', 'כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.', [true, false]);
+    if (k === '5') await pick('temperature', 'ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.', [0.3, 1, 1.6]);
+    if (k === '6') await pick('silenceMs', 'להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.', [300, 0, 1500]);
+    const spoken = { 7: ['instr', 'אמור את ההנחיה לבוט'], 8: ['botName', 'אמור את שם הבוט'], 9: ['greeting', 'אמור את משפט הפתיחה'] }[k];
+    if (spoken) await save(spoken[0], await ask(c, spoken[1] + ', ובסיום הקש סולמית.'));
+  }
+
+  async function admin(c) {
+    const k = await key(c, 'ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2.');
+    const list = Object.entries(await load()).filter(([, u]) => k === '1' ? u.status === 'pending' : u.status !== 'pending');
+    for (const [phone, u] of list) {
+      const who = `${u.name}, מספר ${phone.split('').join(' ')}`;
+      if (k === '1') {
+        const a = await key(c, `בקשה מאת ${who}. הסיבה: ${u.reason}. לאישור הקש 1, לדחייה הקש 2, לדילוג הקש 3.`);
+        if (a === '1' || a === '2') await update(phone, { status: a === '1' ? 'ok' : 'banned', until: 0 });
+      } else {
+        const a = await key(c, `${who}. להרחקה זמנית הקש 1, לצמיתות 2, לביטול הרחקה 3, למשתמש הבא 4, להוספת דקות להיום 5.`);
+        if (a === '5') {
+          const min = await number(c, 'הקש מספר דקות ובסיום סולמית.');
+          if (min) await update(phone, x => ({ day: today(), used: day(x).used, bonus: day(x).bonus + min * 60 }));
+        }
+        if (a === '1') {
+          const hours = await number(c, 'הקש מספר שעות ובסיום סולמית.');
+          if (hours) await update(phone, { status: 'ok', until: Date.now() + hours * 3600000 });
+        }
+        if (a === '2') await update(phone, { status: 'banned', until: 0 });
+        if (a === '3') await update(phone, { status: 'ok', until: 0 });
+      }
+    }
+    await say(c, 'אין עוד רשומות.');
+  }
+
+  async function run(c) {
+    const phone = phoneOf(c.caller), boss = !!ADMIN && phone === ADMIN;
+    log('מתקשר: ' + (phone || c.caller));
+    let u = (await load())[phone];
+    if (!phone) return say(c, 'לא זוהה מספר. שלום.');
+    if (!boss) {
+      if (!u) {
+        const name = await ask(c, 'שלום. כדי להצטרף לקו, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.');
+        const reason = await ask(c, 'אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.');
+        await update(phone, { name, reason, status: 'pending' });
+        return say(c, 'הבקשה נשלחה לאישור המנהל. שלום.');
+      }
+      if (u.status === 'pending') return say(c, 'בקשתך עדיין ממתינה לאישור. שלום.');
+      if (u.status !== 'ok' || u.until > Date.now()) return say(c, 'הגישה שלך לקו חסומה. שלום.');
+    }
+    u ||= {};
+    c.phone = phone;
+    for (;;) {
+      const count = u.msgs?.length || 0;
+      const k = await key(c, (count ? `יש לך ${count} הודעות חדשות. ` : '') + 'לשיחה הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרות נוספות 5.' + (boss ? ' לניהול הקש 0.' : ''));
+      if (k === '1') {
+        const now = (await load())[phone] || {};
+        if (!boss) {
+          if (left(now) <= 0) { await say(c, 'נגמרו הדקות שלך להיום. שלום.'); return; }
+          const start = Date.now();
+          c.quota = setTimeout(() => endCall('נגמרה המכסה היומית', true), left(now) * 1000);
+          c.onEnd = () => update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
+        }
+        c.voice = u.voice;
+        c.mood = u.mood;
+        c.pref = u.pref;
+        c.message = f => message(c, f);
+        return startGemini(c);
+      }
+      if (k === '2') {
+        const v = VOICES[await key(c, VOICES.map((_, i) => `לקול מספר ${i + 1} הקש ${i + 1}.`).join(' ')) - 1];
+        if (v) { u.voice = v; await update(phone, { voice: v }); await say(c, 'נשמר.'); }
+      }
+      if (k === '3') {
+        const m = MOODS[await key(c, MOODS.map(([n], i) => `ל${n} הקש ${i + 1}.`).join(' ')) - 1];
+        if (m) { u.mood = m[1]; await update(phone, { mood: m[1] }); await say(c, 'נשמר.'); }
+      }
+      if (k === '4') {
+        const msgs = (await load())[phone]?.msgs || [];
+        for (const m of msgs) await say(c, `הודעה מאת ${m.from}: ${m.text}`);
+        if (msgs.length) await update(phone, x => ({ msgs: (x.msgs || []).slice(msgs.length) }));
+        else await say(c, 'אין הודעות.');
+        u.msgs = [];
+      }
+      if (k === '5') await settings(c, u);
+      if (k === '0' && boss) await admin(c);
+    }
+  }
+
+  const store = {
+    load, update,
+    addMinutes: (phone, n) => update(phone, x => ({ day: today(), used: day(x).used, bonus: day(x).bonus + n * 60 })),
+    remove: phone => (queue = queue.catch(() => {}).then(async () => {
+      const all = await load();
+      delete all[phone];
+      const r = await yemot('UploadTextFile', { contents: JSON.stringify(all) });
+      if (r.responseStatus !== 'OK') throw new Error('מחיקה נכשלה: ' + r.message);
+    })),
+    readConfig: async () => {
+      const r = await yemot('GetTextFile', { what: 'ivr2:/botconfig.txt' });
+      return r.contents ? JSON.parse(r.contents) : null;
+    },
+    writeConfig: async c => {
+      const r = await yemot('UploadTextFile', { what: 'ivr2:/botconfig.txt', contents: JSON.stringify(c) });
+      if (r.responseStatus !== 'OK') throw new Error('שמירה בימות נכשלה: ' + r.message);
+    }
+  };
+
+  // הכנת ההקלטות הקבועות מראש
+  (async () => { for (const t of ['נשמר.', 'הבקשה נשלחה לאישור המנהל. שלום.']) await tts(t); })().catch(e => log('שגיאת הקלטות: ' + e.message));
+
+  const handle = async c => {
+    try {
+      await run(c);
+      if (!c.ws) endCall('סוף תפריט', true);
+    } catch (e) {
+      if (c.dead) return;
+      log('שגיאת תפריט: ' + e.message);
+      endCall('תפריט', true);
+    }
+  };  handle.store = store;
+  return handle;
+};
