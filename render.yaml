@@ -11,7 +11,7 @@ services:
       - key: SIP_SERVER
         value: iptel.org
       - key: SIP_USERNAME
-        value: KHBFCU
+        value: "KHBFCU"
       - key: SIP_PASSWORD
         sync: false
       - key: GEMINI_API_KEY
