@@ -14,10 +14,10 @@ const WS_URL = env.GEMINI_URL || 'wss://generativelanguage.googleapis.com/ws/goo
 const [STUN_HOST, STUN_PORT] = (env.STUN || 'stun.l.google.com:19302').split(':');
 let CFG = {};
 try { CFG = require('./config.json'); } catch {}
-const MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
+let MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
 const KEYS = KEY.split(/[\s,]+/).filter(Boolean);
 let keyIndex = 0;
-const PROMPT = env.PROMPT || CFG.prompt || 'אתה זיגי, עוזר קולי בטלפון. דבר עברית, בקצרה ובבהירות. שמור על שפה נקייה וצנועה.';
+let PROMPT = env.PROMPT || CFG.prompt || 'אתה זיגי, עוזר קולי בטלפון. דבר עברית, בקצרה ובבהירות. שמור על שפה נקייה וצנועה.';
 
 const logs = [];
 function log(m) {
@@ -143,6 +143,9 @@ function endCall(reason, sendBye) {
   const c = call;
   if (!c) return;
   call = null;
+  c.dead = true;
+  clearTimeout(c.quota);
+  c.onEnd?.();
   log(`השיחה הסתיימה (${reason}). חבילות שמע שהתקבלו: ${c.received}`);
   clearInterval(c.timer);
   clearInterval(c.okTimer);
@@ -199,26 +202,32 @@ function startGemini(c) {
   const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEYS[keyIndex % KEYS.length])}`);
   ws.binaryType = 'arraybuffer';
   c.ws = ws;
+  const P = { ...CFG, ...c.pref };
+  const personal = [P.lang && c.pref?.lang && 'דבר ב' + P.lang, c.pref?.len && 'אורך תשובות: ' + P.len, c.pref?.botName && 'שמך ' + P.botName, c.pref?.instr && 'בקשת המתקשר: ' + P.instr].filter(Boolean).join('. ');
+  const obj = props => ({ type: 'OBJECT', properties: props, required: Object.keys(props) });
+  const msgTools = [
+    { name: 'find_user', description: 'חיפוש משתמש בקו לפי שם, לפני שליחת הודעה. שאל את המתקשר אם התכוון לשם שנמצא', parameters: obj({ name: { type: 'STRING' } }) },
+    { name: 'prepare_message', description: 'הכנת הודעה אחרי שהמתקשר אישר את הנמען', parameters: obj({ id: { type: 'INTEGER' }, text: { type: 'STRING' } }) },
+    { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהמתקשר אישר' }
+  ];
   ws.onopen = () => ws.send(JSON.stringify({ setup: {
     model: 'models/' + MODEL,
     generationConfig: {
       responseModalities: ['AUDIO'],
-      ...(CFG.voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: CFG.voice } } } }),
-      ...(CFG.temperature != null && { temperature: CFG.temperature })
+      ...((c.voice || CFG.voice) && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: c.voice || CFG.voice } } } }),
+      ...(P.temperature != null && { temperature: P.temperature })
     },
-    ...((CFG.silenceMs || CFG.interrupt === false) && { realtimeInputConfig: {
-      ...(CFG.silenceMs && { automaticActivityDetection: { silenceDurationMs: CFG.silenceMs } }),
-      ...(CFG.interrupt === false && { activityHandling: 'NO_INTERRUPTION' })
+    ...((P.silenceMs || P.interrupt === false) && { realtimeInputConfig: {
+      ...(P.silenceMs && { automaticActivityDetection: { silenceDurationMs: P.silenceMs } }),
+      ...(P.interrupt === false && { activityHandling: 'NO_INTERRUPTION' })
     } }),
-    ...(CFG.search && {
-      inputAudioTranscription: {},
-      tools: [{ functionDeclarations: [{
+    ...(true && { inputAudioTranscription: {} }),
+      tools: [{ functionDeclarations: [{ name: 'end_call', description: 'ניתוק השיחה' }, ...msgTools, ...(P.search ? [{
         name: 'web_search',
         description: 'חיפוש מידע עדכני באינטרנט' + (CFG.searchWord ? '. להפעיל רק כשהמתקשר אמר את המילה אינטרנט' : ''),
         parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
-      }] }]
-    }),
-    systemInstruction: { parts: [{ text: PROMPT }] }
+      }] : [])] }],
+    systemInstruction: { parts: [{ text: PROMPT + (personal ? '\nהעדפות המתקשר (גוברות על הקודמות): ' + personal : '') + (c.mood ? '\nמצב הרוח שלך (במקום כל מצב רוח אחר): ' + c.mood + '. הישאר כך עד סוף השיחה.' : '') + '\nכשהמתקשר נפרד או מבקש לנתק, היפרד והפעל את end_call.' }] }
   } }));
   ws.onmessage = e => {
     let m;
@@ -226,12 +235,19 @@ function startGemini(c) {
     if (m.setupComplete) {
       c.ready = true;
       log('Gemini מחובר');
-      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: CFG.greeting ? 'פתח את השיחה ואמור בדיוק: ' + CFG.greeting : 'פתח את השיחה בברכה קצרה' } }));
+      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה' } }));
       c.greeted = true;
     }
-    for (const f of (m.toolCall && m.toolCall.functionCalls) || []) webSearch(c, ws, f);
+    for (const f of (m.toolCall && m.toolCall.functionCalls) || []) {
+      if (f.name === 'end_call') setTimeout(() => call === c && endCall('הבוט ניתק', true), 4000);
+      else if (f.name === 'web_search') webSearch(c, ws, f);
+      else c.message(f).catch(e => (log('שגיאת הודעה: ' + e.message), 'הפעולה נכשלה.')).then(result => {
+        if (call === c && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
+      });
+    }
     const s = m.serverContent;
     if (!s) return;
+    if (s.inputTranscription) c.answer = (c.answer || '') + s.inputTranscription.text;
     if (s.inputTranscription) c.heard = ((c.heard || '') + s.inputTranscription.text).slice(-300);
     if (s.interrupted) c.out.length = 0;
     for (const p of (s.modelTurn && s.modelTurn.parts) || []) {
@@ -265,10 +281,16 @@ function startMedia(c) {
   const ssrc = crypto.randomBytes(4);
   const silence = c.pt === 8 ? 0xD5 : 0xFF;
   c.rtp.on('message', (m, r) => {
-    if (m.length <= 12 || (m[0] >> 6) !== 2 || (m[1] & 127) !== c.pt) return;
+    if (m.length <= 12 || (m[0] >> 6) !== 2 || ![c.pt, c.dtmf].includes(m[1] & 127)) return;
     if (!c.received) log('✅ מגיע שמע מהמתקשר');
     c.received++;
     c.dest = r;
+    if ((m[1] & 127) === c.dtmf) {
+      const stamp = m.readUInt32BE(4);
+      if ((m[13] & 128) && stamp !== c.stamp) { c.stamp = stamp; c.keys.push('0123456789*#'[m[12]]); }
+      return;
+    }
+    if (c.rec) for (const x of m.subarray(12)) c.rec.push(c.pt === 8 ? alawDec(x) : ulawDec(x));
     if (!c.ready || c.ws.readyState !== 1) return;
     let start = 12 + (m[0] & 15) * 4;
     if (m[0] & 16) start += 4 + m.readUInt16BE(start + 2) * 4;
@@ -313,7 +335,7 @@ async function invite(msg, from) {
     return send(response(msg, '488 Not Acceptable Here', rnd()), from.port, from.address);
   }
   log('★ הגיעה שיחה נכנסת ★');
-  const c = call = { id, invite: msg, from, pt, tag: rnd(), out: [], prev: 0, received: 0, rtp: dgram.createSocket('udp4'), dest: { address: ip, port: Number(m[1]) } };
+  const c = call = { keys: [], caller: value(msg, 'From|f'), dtmf: Number((sdp.match(/a=rtpmap:(\d+) telephone-event\/8000/i) || [])[1] || 101), id, invite: msg, from, pt, tag: rnd(), out: [], prev: 0, received: 0, rtp: dgram.createSocket('udp4'), dest: { address: ip, port: Number(m[1]) } };
   send(response(msg, '100 Trying', c.tag), from.port, from.address);
   await new Promise(r => c.rtp.bind(0, r));
   const pub = await stun(c.rtp);
@@ -322,7 +344,7 @@ async function invite(msg, from) {
   const host = pub ? pub.ip : publicHost, port = pub ? pub.port : c.rtp.address().port;
   const answer = [
     'v=0', `o=- 1 1 IN IP4 ${host}`, 's=-', `c=IN IP4 ${host}`, 't=0 0',
-    `m=audio ${port} RTP/AVP ${pt}`, `a=rtpmap:${pt} ${pt === 8 ? 'PCMA' : 'PCMU'}/8000`,
+    `m=audio ${port} RTP/AVP ${pt} ${c.dtmf}`, `a=rtpmap:${c.dtmf} telephone-event/8000`, `a=rtpmap:${pt} ${pt === 8 ? 'PCMA' : 'PCMU'}/8000`,
     'a=ptime:20', 'a=sendrecv', ''
   ].join('\r\n');
   c.ok = response(msg, '200 OK', c.tag, [`Contact: <sip:${USER}@${publicHost}:${publicPort}>`, 'Content-Type: application/sdp'], answer);
@@ -331,7 +353,7 @@ async function invite(msg, from) {
   c.okTimer = setInterval(() => { if (++tries > 6) clearInterval(c.okTimer); else send(c.ok, from.port, from.address); }, 1000);
   c.limit = setTimeout(() => endCall('חריגה מזמן השיחה', true), MAX_CALL_MS);
   startMedia(c);
-  startGemini(c);
+  ivr(c);
 }
 
 sock.on('message', (buf, from) => {
@@ -363,10 +385,13 @@ sock.on('message', (buf, from) => {
 });
 sock.on('error', e => log('שגיאת UDP: ' + e.message));
 
-http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end(logs.join('\n') || 'אין עדיין לוגים');
-}).listen(env.PORT || 3000);
+const ivr = require('./ivr')({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG });
+const web = require('./web')({ store: ivr.store, CFG, logs, log, apply: () => {
+  PROMPT = env.PROMPT || CFG.prompt;
+  MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
+} });
+
+http.createServer(web).listen(env.PORT || 3000);
 
 if (!SERVER || !USER || !PASS) log('חסרים SIP_SERVER / SIP_USERNAME / SIP_PASSWORD');
 else sock.bind(0, () => {
