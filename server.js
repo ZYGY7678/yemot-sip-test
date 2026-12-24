@@ -1,141 +1,317 @@
-// בדיקה: האם שרת ב-Render מצליח להירשם לחשבון SIP של ימות המשיח ב-UDP
+// גשר שיחה חיה: ימות -> SIP (UDP) -> השרת הזה -> Gemini Live
 const dgram = require('dgram');
 const http = require('http');
 const crypto = require('crypto');
 
-const SERVER = (process.env.SIP_SERVER || '').trim();
-const PORT = Number(process.env.SIP_PORT || 5060);
-const USER = (process.env.SIP_USERNAME || '').trim();
-const PASS = process.env.SIP_PASSWORD || '';
+const env = process.env;
+const SERVER = (env.SIP_SERVER || '').trim();
+const PORT = Number(env.SIP_PORT || 5060);
+const USER = (env.SIP_USERNAME || '').trim();
+const PASS = env.SIP_PASSWORD || '';
+const KEY = (env.GEMINI_API_KEY || '').trim();
+const MODEL = env.GEMINI_MODEL || 'gemini-live-1';
+const WS_URL = env.GEMINI_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+const [STUN_HOST, STUN_PORT] = (env.STUN || 'stun.l.google.com:19302').split(':');
+const MAX_CALL_MS = 5 * 60 * 1000;
+const PROMPT = env.PROMPT || 'אתה זיגי, עוזר קולי בטלפון. דבר עברית, בקצרה ובבהירות. שמור על שפה נקייה וצנועה.';
 
 const logs = [];
-function log(msg) {
-  const line = new Date().toISOString() + ' ' + msg;
+function log(m) {
+  const line = new Date().toISOString().slice(11, 19) + ' ' + m;
   console.log(line);
   logs.push(line);
   if (logs.length > 200) logs.shift();
 }
 
 const md5 = s => crypto.createHash('md5').update(s).digest('hex');
-const rnd = () => crypto.randomBytes(8).toString('hex');
+const rnd = (n = 8) => crypto.randomBytes(n).toString('hex');
 
-const sock = dgram.createSocket('udp4');
-const callId = rnd() + '@test';
-const fromTag = rnd();
-let cseq = 0;
-let publicHost = '0.0.0.0';
-let publicPort = 5060;
-let challenge = null;
-let lastReply = 0;
-let authTries = 0;
-
-function send(text) {
-  sock.send(Buffer.from(text), PORT, SERVER, err => {
-    if (err) log('שגיאת שליחה: ' + err.message);
-  });
+// ---------- המרות שמע (G.711) ----------
+function ulawDec(u) {
+  u = ~u & 255;
+  const t = (((u & 15) << 3) + 132) << ((u >> 4) & 7);
+  return (u & 128) ? 132 - t : t - 132;
 }
+function ulawEnc(s) {
+  const sign = s < 0 ? 128 : 0;
+  s = Math.min(Math.abs(s), 32635) + 132;
+  let e = 7;
+  for (let m = 16384; !(s & m) && e > 0; m >>= 1) e--;
+  return ~(sign | (e << 4) | ((s >> (e + 3)) & 15)) & 255;
+}
+function alawDec(a) {
+  a ^= 0x55;
+  const e = (a >> 4) & 7;
+  let t = ((a & 15) << 4) + 8;
+  if (e) t = (t + 256) << (e - 1);
+  return (a & 128) ? t : -t;
+}
+function alawEnc(s) {
+  const mask = s >= 0 ? 0xD5 : 0x55;
+  s = Math.min(Math.abs(s), 32767);
+  let e = 7;
+  for (let m = 16384; !(s & m) && e > 0; m >>= 1) e--;
+  return ((e << 4) | ((s >> (e ? e + 3 : 4)) & 15)) ^ mask;
+}
+
+// ---------- SIP ----------
+const sock = dgram.createSocket('udp4');
+const regId = rnd() + '@zygy';
+const regTag = rnd();
+let cseq = 0, publicHost = '0.0.0.0', publicPort = 5060, challenge = null, authTries = 0, lastReply = 0;
+let call = null;
+
+function send(text, port = PORT, host = SERVER) {
+  sock.send(Buffer.from(text), port, host, e => e && log('שגיאת שליחה: ' + e.message));
+}
+const headers = (msg, name) => msg.split('\r\n\r\n')[0].split('\r\n')
+  .filter(l => new RegExp('^(' + name + ')\\s*:', 'i').test(l));
+const value = (msg, name) => (headers(msg, name)[0] || '').replace(/^[^:]*:\s*/, '');
 
 function authLine() {
-  const uri = 'sip:' + SERVER;
-  const get = k => (challenge.value.match(new RegExp(k + '="?([^",]+)"?', 'i')) || [])[1];
-  const realm = get('realm');
-  const nonce = get('nonce');
-  const opaque = get('opaque');
-  const qop = get('qop');
-  const ha1 = md5(`${USER}:${realm}:${PASS}`);
-  const ha2 = md5(`REGISTER:${uri}`);
-  const cnonce = rnd();
-  const response = qop
-    ? md5(`${ha1}:${nonce}:00000001:${cnonce}:auth:${ha2}`)
-    : md5(`${ha1}:${nonce}:${ha2}`);
-  let line = `${challenge.header}: Digest username="${USER}", realm="${realm}", nonce="${nonce}", uri="${uri}", response="${response}", algorithm=MD5`;
-  if (qop) line += `, qop=auth, nc=00000001, cnonce="${cnonce}"`;
-  if (opaque) line += `, opaque="${opaque}"`;
-  return line;
+  const get = k => (challenge.value.match(new RegExp('\\b' + k + '="?([^",]+)"?', 'i')) || [])[1];
+  const uri = 'sip:' + SERVER, realm = get('realm'), nonce = get('nonce'), opaque = get('opaque'), qop = get('qop');
+  const ha1 = md5(`${USER}:${realm}:${PASS}`), ha2 = md5(`REGISTER:${uri}`), cnonce = rnd();
+  const resp = qop ? md5(`${ha1}:${nonce}:00000001:${cnonce}:auth:${ha2}`) : md5(`${ha1}:${nonce}:${ha2}`);
+  let l = `${challenge.header}: Digest username="${USER}", realm="${realm}", nonce="${nonce}", uri="${uri}", response="${resp}", algorithm=MD5`;
+  if (qop) l += `, qop=auth, nc=00000001, cnonce="${cnonce}"`;
+  if (opaque) l += `, opaque="${opaque}"`;
+  return l;
 }
-
 function register() {
-  cseq++;
   const lines = [
     `REGISTER sip:${SERVER} SIP/2.0`,
     `Via: SIP/2.0/UDP ${publicHost}:${publicPort};branch=z9hG4bK${rnd()};rport`,
     'Max-Forwards: 70',
-    `From: <sip:${USER}@${SERVER}>;tag=${fromTag}`,
+    `From: <sip:${USER}@${SERVER}>;tag=${regTag}`,
     `To: <sip:${USER}@${SERVER}>`,
-    `Call-ID: ${callId}`,
-    `CSeq: ${cseq} REGISTER`,
+    `Call-ID: ${regId}`,
+    `CSeq: ${++cseq} REGISTER`,
     `Contact: <sip:${USER}@${publicHost}:${publicPort}>`,
     'Expires: 120',
-    'User-Agent: zygy-sip-test'
+    'User-Agent: zygy-live'
   ];
   if (challenge) lines.push(authLine());
-  lines.push('Content-Length: 0', '', '');
-  send(lines.join('\r\n'));
+  send([...lines, 'Content-Length: 0', '', ''].join('\r\n'));
 }
 
-function reply(msg, status) {
-  const copy = msg.split('\r\n\r\n')[0].split('\r\n')
-    .filter(l => /^(via|v|from|f|to|t|call-id|i|cseq)\s*:/i.test(l))
-    .map(l => (/^(to|t)\s*:/i.test(l) && !/;tag=/i.test(l)) ? l + ';tag=' + fromTag : l);
-  send([`SIP/2.0 ${status}`, ...copy, 'Content-Length: 0', '', ''].join('\r\n'));
+function response(msg, status, tag, extra = [], body = '') {
+  const to = headers(msg, 'To|t')[0] || '';
+  return [
+    `SIP/2.0 ${status}`,
+    ...headers(msg, 'Via|v'),
+    ...headers(msg, 'Record-Route'),
+    ...headers(msg, 'From|f'),
+    /;tag=/i.test(to) ? to : to + ';tag=' + tag,
+    ...headers(msg, 'Call-ID|i'),
+    ...headers(msg, 'CSeq'),
+    ...extra,
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    '', body
+  ].join('\r\n');
 }
 
-sock.on('message', buf => {
+// ---------- כתובת ציבורית לשמע (STUN) ----------
+function stun(rtp) {
+  return new Promise(resolve => {
+    const id = crypto.randomBytes(12);
+    const req = Buffer.concat([Buffer.from([0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42]), id]);
+    const done = r => { clearTimeout(t); rtp.off('message', on); resolve(r); };
+    const on = m => {
+      if (m.length < 20 || !m.subarray(8, 20).equals(id)) return;
+      for (let i = 20; i + 4 <= m.length;) {
+        const type = m.readUInt16BE(i), len = m.readUInt16BE(i + 2);
+        if (type === 0x20) {
+          const ip = [0x21, 0x12, 0xA4, 0x42].map((x, k) => m[i + 8 + k] ^ x).join('.');
+          return done({ ip, port: m.readUInt16BE(i + 6) ^ 0x2112 });
+        }
+        i += 4 + len + ((4 - len % 4) % 4);
+      }
+    };
+    const t = setTimeout(() => done(null), 2000);
+    rtp.on('message', on);
+    rtp.send(req, Number(STUN_PORT), STUN_HOST, () => {});
+  });
+}
+
+// ---------- שיחה ----------
+function endCall(reason, sendBye) {
+  const c = call;
+  if (!c) return;
+  call = null;
+  log(`השיחה הסתיימה (${reason}). חבילות שמע שהתקבלו: ${c.received}`);
+  clearInterval(c.timer);
+  clearInterval(c.okTimer);
+  clearTimeout(c.limit);
+  try { c.ws && c.ws.close(); } catch {}
+  try { c.rtp.close(); } catch {}
+  if (sendBye && c.ok) {
+    const target = (value(c.invite, 'Contact|m').match(/<([^>]+)>/) || [])[1] || `sip:${c.from.address}:${c.from.port}`;
+    send([
+      `BYE ${target} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${publicHost}:${publicPort};branch=z9hG4bK${rnd()};rport`,
+      'Max-Forwards: 70',
+      ...headers(c.invite, 'Record-Route').map(h => h.replace(/^Record-Route/i, 'Route')),
+      `From: ${value(c.invite, 'To|t')};tag=${c.tag}`,
+      `To: ${value(c.invite, 'From|f')}`,
+      `Call-ID: ${c.id}`,
+      'CSeq: 1 BYE',
+      'Content-Length: 0', '', ''
+    ].join('\r\n'), c.from.port, c.from.address);
+  }
+}
+
+function startGemini(c) {
+  if (!KEY) { log('חסר GEMINI_API_KEY'); return endCall('אין מפתח', true); }
+  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEY)}`);
+  ws.binaryType = 'arraybuffer';
+  c.ws = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ setup: {
+    model: 'models/' + MODEL,
+    generationConfig: { responseModalities: ['AUDIO'] },
+    systemInstruction: { parts: [{ text: PROMPT }] }
+  } }));
+  ws.onmessage = e => {
+    let m;
+    try { m = JSON.parse(typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString()); } catch { return; }
+    if (m.setupComplete) {
+      c.ready = true;
+      log('Gemini מחובר');
+      ws.send(JSON.stringify({ realtimeInput: { text: 'פתח את השיחה ואמור בדיוק: שלום אני זיגי במה אפשר לעזור' } }));
+    }
+    const s = m.serverContent;
+    if (!s) return;
+    if (s.interrupted) c.out.length = 0;
+    for (const p of (s.modelTurn && s.modelTurn.parts) || []) {
+      if (!p.inlineData) continue;
+      const pcm = Buffer.from(p.inlineData.data, 'base64'); // 24kHz -> 8kHz
+      for (let i = 0; i + 6 <= pcm.length; i += 6) {
+        const v = Math.round((pcm.readInt16LE(i) + pcm.readInt16LE(i + 2) + pcm.readInt16LE(i + 4)) / 3);
+        c.out.push(c.pt === 8 ? alawEnc(v) : ulawEnc(v));
+      }
+    }
+  };
+  ws.onerror = () => log('שגיאת חיבור ל-Gemini');
+  ws.onclose = e => {
+    if (call !== c) return;
+    log(`Gemini נסגר: ${e.code} ${e.reason}`);
+    endCall('Gemini נסגר', true);
+  };
+}
+
+function startMedia(c) {
+  let seq = 0, ts = 0;
+  const ssrc = crypto.randomBytes(4);
+  const silence = c.pt === 8 ? 0xD5 : 0xFF;
+  c.rtp.on('message', (m, r) => {
+    if (m.length <= 12 || (m[0] >> 6) !== 2 || (m[1] & 127) !== c.pt) return;
+    if (!c.received) log('✅ מגיע שמע מהמתקשר');
+    c.received++;
+    c.dest = r;
+    if (!c.ready || c.ws.readyState !== 1) return;
+    let start = 12 + (m[0] & 15) * 4;
+    if (m[0] & 16) start += 4 + m.readUInt16BE(start + 2) * 4;
+    const data = m.subarray(start);
+    const pcm = Buffer.alloc(data.length * 4); // 8kHz -> 16kHz
+    for (let i = 0; i < data.length; i++) {
+      const v = c.pt === 8 ? alawDec(data[i]) : ulawDec(data[i]);
+      pcm.writeInt16LE(Math.round((c.prev + v) / 2), i * 4);
+      pcm.writeInt16LE(v, i * 4 + 2);
+      c.prev = v;
+    }
+    c.ws.send(JSON.stringify({ realtimeInput: { audio: { data: pcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' } } }));
+  });
+  let next = Date.now();
+  c.timer = setInterval(() => {
+    while (Date.now() >= next) {
+      next += 20;
+      const p = Buffer.alloc(172, silence);
+      p[0] = 0x80; p[1] = c.pt;
+      p.writeUInt16BE(seq = (seq + 1) & 65535, 2);
+      p.writeUInt32BE(ts = (ts + 160) >>> 0, 4);
+      ssrc.copy(p, 8);
+      c.out.splice(0, 160).forEach((b, i) => { p[12 + i] = b; });
+      c.rtp.send(p, c.dest.port, c.dest.address, () => {});
+    }
+  }, 10);
+}
+
+async function invite(msg, from) {
+  const id = value(msg, 'Call-ID|i');
+  if (call) {
+    if (call.id === id) { if (call.ok) send(call.ok, from.port, from.address); return; }
+    return send(response(msg, '486 Busy Here', rnd()), from.port, from.address);
+  }
+  const sdp = msg.split('\r\n\r\n').slice(1).join('\r\n\r\n');
+  const m = sdp.match(/^m=audio (\d+) RTP\/AVP ([\d ]+)/m);
+  const ip = (sdp.match(/^c=IN IP4 ([\d.]+)/m) || [])[1];
+  const pts = m ? m[2].trim().split(' ').map(Number) : [];
+  const pt = pts.find(p => p === 0 || p === 8);
+  if (!m || !ip || pt === undefined) {
+    log('שיחה נדחתה: אין שמע בפורמט נתמך');
+    return send(response(msg, '488 Not Acceptable Here', rnd()), from.port, from.address);
+  }
+  log('★ הגיעה שיחה נכנסת ★');
+  const c = call = { id, invite: msg, from, pt, tag: rnd(), out: [], prev: 0, received: 0, rtp: dgram.createSocket('udp4'), dest: { address: ip, port: Number(m[1]) } };
+  send(response(msg, '100 Trying', c.tag), from.port, from.address);
+  await new Promise(r => c.rtp.bind(0, r));
+  const pub = await stun(c.rtp);
+  if (call !== c) return;
+  if (!pub) log('STUN לא ענה');
+  const host = pub ? pub.ip : publicHost, port = pub ? pub.port : c.rtp.address().port;
+  const answer = [
+    'v=0', `o=- 1 1 IN IP4 ${host}`, 's=-', `c=IN IP4 ${host}`, 't=0 0',
+    `m=audio ${port} RTP/AVP ${pt}`, `a=rtpmap:${pt} ${pt === 8 ? 'PCMA' : 'PCMU'}/8000`,
+    'a=ptime:20', 'a=sendrecv', ''
+  ].join('\r\n');
+  c.ok = response(msg, '200 OK', c.tag, [`Contact: <sip:${USER}@${publicHost}:${publicPort}>`, 'Content-Type: application/sdp'], answer);
+  send(c.ok, from.port, from.address);
+  let tries = 0;
+  c.okTimer = setInterval(() => { if (++tries > 6) clearInterval(c.okTimer); else send(c.ok, from.port, from.address); }, 1000);
+  c.limit = setTimeout(() => endCall('חריגה מזמן השיחה', true), MAX_CALL_MS);
+  startMedia(c);
+  startGemini(c);
+}
+
+sock.on('message', (buf, from) => {
   const msg = buf.toString();
   if (!msg.trim()) return;
   const first = msg.split('\r\n')[0];
   lastReply = Date.now();
-
-  if (first.startsWith('INVITE')) {
-    log('★ הגיעה שיחה נכנסת מימות! ★');
-    reply(msg, '486 Busy Here');
-    return;
-  }
-  if (first.startsWith('OPTIONS') || first.startsWith('NOTIFY')) {
-    reply(msg, '200 OK');
-    return;
-  }
+  const same = call && call.id === value(msg, 'Call-ID|i');
+  const reply = status => send(response(msg, status, same ? call.tag : rnd()), from.port, from.address);
+  if (first.startsWith('INVITE')) return invite(msg, from).catch(e => { log('שגיאה: ' + e.message); endCall('שגיאה', true); });
+  if (first.startsWith('ACK')) return same && clearInterval(call.okTimer);
+  if (first.startsWith('BYE')) { reply('200 OK'); if (same) endCall('המתקשר ניתק'); return; }
+  if (first.startsWith('CANCEL')) { reply('200 OK'); if (same) { send(response(call.invite, '487 Request Terminated', call.tag), from.port, from.address); endCall('בוטלה'); } return; }
+  if (first.startsWith('OPTIONS') || first.startsWith('NOTIFY')) return reply('200 OK');
   if (!first.startsWith('SIP/2.0') || !/CSeq:\s*\d+\s+REGISTER/i.test(msg)) return;
-
-  const received = (msg.match(/received=([\d.]+)/i) || [])[1];
-  const rport = (msg.match(/rport=(\d+)/i) || [])[1];
-  if (received) publicHost = received;
-  if (rport) publicPort = Number(rport);
-  log('תשובה מימות: ' + first);
-
+  publicHost = (msg.match(/received=([\d.]+)/i) || [])[1] || publicHost;
+  publicPort = Number((msg.match(/rport=(\d+)/i) || [])[1] || publicPort);
   const code = Number(first.split(' ')[1]);
   if (code === 401 || code === 407) {
     const m = msg.match(/^(WWW|Proxy)-Authenticate:\s*(.+)$/im);
-    if (!m) return log('אין פרטי אימות בתשובה');
-    if (++authTries > 2) return log('האימות נכשל. בדוק שם משתמש וסיסמה.');
-    challenge = {
-      header: m[1].toLowerCase() === 'proxy' ? 'Proxy-Authorization' : 'Authorization',
-      value: m[2]
-    };
+    if (!m) return;
+    if (++authTries > 2) return log('❌ האימות נכשל. בדוק שם משתמש וסיסמה.');
+    challenge = { header: m[1].toLowerCase() === 'proxy' ? 'Proxy-Authorization' : 'Authorization', value: m[2].trim() };
     register();
   } else if (code === 200) {
+    if (authTries || !challenge) log('✅ נרשם בהצלחה');
     authTries = 0;
-    log('✅ נרשם בהצלחה. עכשיו תתקשר לשלוחה.');
-  }
+  } else log('תשובת הרשמה: ' + first);
 });
-
-sock.on('error', err => log('שגיאת UDP: ' + err.message));
+sock.on('error', e => log('שגיאת UDP: ' + e.message));
 
 http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end(logs.join('\n') || 'אין עדיין לוגים');
-}).listen(process.env.PORT || 3000);
+}).listen(env.PORT || 3000);
 
-if (!SERVER || !USER || !PASS) {
-  log('חסרים משתני סביבה: SIP_SERVER, SIP_USERNAME, SIP_PASSWORD');
-} else {
-  sock.bind(0, () => {
-    log(`שולח הרשמה אל ${SERVER}:${PORT}`);
-    register();
-    setTimeout(() => {
-      if (!lastReply) log('❌ לא התקבלה שום תשובה. ייתכן ש-UDP חסום או שכתובת השרת שגויה.');
-    }, 10000);
-    setInterval(() => { authTries = 0; register(); }, 60000);
-    setInterval(() => send('\r\n\r\n'), 20000);
-  });
-}
+if (!SERVER || !USER || !PASS) log('חסרים SIP_SERVER / SIP_USERNAME / SIP_PASSWORD');
+else sock.bind(0, () => {
+  log('שולח הרשמה אל ' + SERVER);
+  register();
+  setTimeout(() => { if (!lastReply) log('❌ אין שום תשובה משרת ה-SIP'); }, 10000);
+  setInterval(() => { authTries = 0; register(); }, 60000);
+  setInterval(() => send('\r\n\r\n'), 20000);
+});
