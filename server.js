@@ -12,8 +12,12 @@ const KEY = (env.GEMINI_API_KEY || '').trim();
 const MODEL = env.GEMINI_MODEL || 'gemini-live-1';
 const WS_URL = env.GEMINI_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const [STUN_HOST, STUN_PORT] = (env.STUN || 'stun.l.google.com:19302').split(':');
-const MAX_CALL_MS = 5 * 60 * 1000;
-const PROMPT = env.PROMPT || 'אתה זיגי, עוזר קולי בטלפון. דבר עברית, בקצרה ובבהירות. שמור על שפה נקייה וצנועה.';
+let CFG = {};
+try { CFG = require('./config.json'); } catch {}
+const MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
+const KEYS = KEY.split(/[\s,]+/).filter(Boolean);
+let keyIndex = 0;
+const PROMPT = env.PROMPT || CFG.prompt || 'אתה זיגי, עוזר קולי בטלפון. דבר עברית, בקצרה ובבהירות. שמור על שפה נקייה וצנועה.';
 
 const logs = [];
 function log(m) {
@@ -56,7 +60,7 @@ function alawEnc(s) {
 
 // ---------- SIP ----------
 const sock = dgram.createSocket('udp4');
-const regId = rnd() + '@zygy';
+const regId = rnd() + '@live';
 const regTag = rnd();
 let cseq = 0, publicHost = '0.0.0.0', publicPort = 5060, challenge = null, authTries = 0, lastReply = 0;
 let call = null;
@@ -89,7 +93,7 @@ function register() {
     `CSeq: ${++cseq} REGISTER`,
     `Contact: <sip:${USER}@${publicHost}:${publicPort}>`,
     'Expires: 120',
-    'User-Agent: zygy-live'
+    'User-Agent: yemot-live'
   ];
   if (challenge) lines.push(authLine());
   send([...lines, 'Content-Length: 0', '', ''].join('\r\n'));
@@ -161,14 +165,59 @@ function endCall(reason, sendBye) {
   }
 }
 
+async function webSearch(c, ws, f) {
+  const said = () => /אינטרנ[טת]|internet/i.test(c.heard || '');
+  if (CFG.searchWord && !said()) await new Promise(r => setTimeout(r, 1000));
+  let result;
+  if (CFG.searchWord && !said()) result = 'החיפוש לא בוצע. אמור למתקשר שכדי לחפש עליו לומר את המילה אינטרנט.';
+  else if (CFG.searchMax && (c.searches || 0) >= CFG.searchMax) result = 'נגמרה מכסת החיפושים בשיחה הזאת.';
+  else {
+    c.searches = (c.searches || 0) + 1;
+    c.heard = '';
+    log('מחפש באינטרנט');
+    const rules = 'ענה בעברית ובקצרה, בתוכן נקי וצנוע בלבד.' + (CFG.searchTopics ? ' מותר לענות רק בנושאים האלה: ' + CFG.searchTopics + '. בכל נושא אחר ענה רק: הנושא חסום.' : '');
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-flash-latest'}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyIndex % KEYS.length] },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: rules }] }, contents: [{ parts: [{ text: String((f.args || {}).query || '') }] }], tools: [{ google_search: {} }] }),
+        signal: AbortSignal.timeout(20000)
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error((data.error && data.error.message) || r.status);
+      result = data.candidates[0].content.parts.map(p => p.text || '').join('');
+    } catch (e) {
+      log('שגיאת חיפוש: ' + e.message);
+      result = 'החיפוש נכשל.';
+    }
+  }
+  if (call === c && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
+}
+
 function startGemini(c) {
-  if (!KEY) { log('חסר GEMINI_API_KEY'); return endCall('אין מפתח', true); }
-  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEY)}`);
+  if (!KEYS.length) { log('חסר GEMINI_API_KEY'); return endCall('אין מפתח', true); }
+  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEYS[keyIndex % KEYS.length])}`);
   ws.binaryType = 'arraybuffer';
   c.ws = ws;
   ws.onopen = () => ws.send(JSON.stringify({ setup: {
     model: 'models/' + MODEL,
-    generationConfig: { responseModalities: ['AUDIO'] },
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      ...(CFG.voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: CFG.voice } } } }),
+      ...(CFG.temperature != null && { temperature: CFG.temperature })
+    },
+    ...((CFG.silenceMs || CFG.interrupt === false) && { realtimeInputConfig: {
+      ...(CFG.silenceMs && { automaticActivityDetection: { silenceDurationMs: CFG.silenceMs } }),
+      ...(CFG.interrupt === false && { activityHandling: 'NO_INTERRUPTION' })
+    } }),
+    ...(CFG.search && {
+      inputAudioTranscription: {},
+      tools: [{ functionDeclarations: [{
+        name: 'web_search',
+        description: 'חיפוש מידע עדכני באינטרנט' + (CFG.searchWord ? '. להפעיל רק כשהמתקשר אמר את המילה אינטרנט' : ''),
+        parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
+      }] }]
+    }),
     systemInstruction: { parts: [{ text: PROMPT }] }
   } }));
   ws.onmessage = e => {
@@ -177,10 +226,13 @@ function startGemini(c) {
     if (m.setupComplete) {
       c.ready = true;
       log('Gemini מחובר');
-      ws.send(JSON.stringify({ realtimeInput: { text: 'פתח את השיחה ואמור בדיוק: שלום אני זיגי במה אפשר לעזור' } }));
+      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: CFG.greeting ? 'פתח את השיחה ואמור בדיוק: ' + CFG.greeting : 'פתח את השיחה בברכה קצרה' } }));
+      c.greeted = true;
     }
+    for (const f of (m.toolCall && m.toolCall.functionCalls) || []) webSearch(c, ws, f);
     const s = m.serverContent;
     if (!s) return;
+    if (s.inputTranscription) c.heard = ((c.heard || '') + s.inputTranscription.text).slice(-300);
     if (s.interrupted) c.out.length = 0;
     for (const p of (s.modelTurn && s.modelTurn.parts) || []) {
       if (!p.inlineData) continue;
@@ -195,6 +247,15 @@ function startGemini(c) {
   ws.onclose = e => {
     if (call !== c) return;
     log(`Gemini נסגר: ${e.code} ${e.reason}`);
+    if (!c.ready || /quota|exhaust|rate|api key/i.test(e.reason)) {
+      c.tries = (c.tries || 0) + 1;
+      if (c.tries < KEYS.length) {
+        keyIndex++;
+        c.ready = false;
+        log('עובר למפתח הבא');
+        return startGemini(c);
+      }
+    }
     endCall('Gemini נסגר', true);
   };
 }
