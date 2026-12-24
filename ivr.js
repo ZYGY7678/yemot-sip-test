@@ -40,7 +40,14 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }
 
   // המשתמשים נשמרים בקובץ בימות, כי הדיסק של Render נמחק
-  const yemot = async (cmd, p) => (await fetch('https://www.call2all.co.il/ym/api/' + cmd, { method: 'POST', body: new URLSearchParams({ token: env.YEMOT_TOKEN, what: 'ivr2:/botusers.txt', ...p }) })).json();
+  // מפתח API קודם; אם הוא נדחה ויש מספר וסיסמה, משתמשים בהם
+  const KEY = (env.YEMOT_TOKEN || '').trim();
+  const PASS = env.YEMOT_USER && env.YEMOT_PASSWORD ? env.YEMOT_USER.trim() + ':' + env.YEMOT_PASSWORD.trim() : '';
+  const yemot = async (cmd, p) => {
+    const send = async token => (await fetch('https://www.call2all.co.il/ym/api/' + cmd, { method: 'POST', body: new URLSearchParams({ token, what: 'ivr2:/botusers.txt', ...p }) })).json();
+    const r = await send(KEY || PASS);
+    return KEY && PASS && /token is invalid/i.test(r.message || '') ? send(PASS) : r;
+  };
   const load = async () => {
     const r = await yemot('GetTextFile');
     if (r.responseStatus !== 'OK' && !/not exist|not found|לא קיים/i.test(r.message || '')) throw new Error('ימות: ' + r.message);
@@ -99,6 +106,18 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     throw new Error('לא נקלט');
   }
 
+  async function tzintuk(phone) {
+    const r = await yemot('RunTzintuk', { phones: phone, ...(CFG.callerId && { callerId: CFG.callerId }) });
+    if (r.responseStatus !== 'OK') throw new Error('צינתוק נכשל: ' + (r.message || r.responseStatus));
+  }
+  async function deliver(phone, from, text) {
+    let ring = false;
+    await update(phone, u => {
+      ring = !!u.tz;
+      return { msgs: [...(u.msgs || []), { from, text }].slice(-10) };
+    });
+    if (ring) await tzintuk(phone).catch(e => log(e.message));
+  }
   const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
   const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
   const left = u => (CFG.dailyMinutes || 10) * 60 + day(u).bonus - day(u).used;
@@ -126,7 +145,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     const { to, text } = c.draft;
     c.draft = null;
     const from = all[c.phone]?.name || 'המנהל';
-    await update(to, u => ({ msgs: [...(u.msgs || []), { from, text }].slice(-10) }));
+    await deliver(to, from, text);
     return 'ההודעה נשלחה.';
   }
 
@@ -189,9 +208,17 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
     u ||= {};
     c.phone = phone;
+    const askTz = async () => {
+      const k = await key(c, 'לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.');
+      if (k !== '1' && k !== '2') return;
+      u.tz = k === '1';
+      await update(phone, { tz: u.tz, ...(boss && { status: 'ok', name: u.name || 'המנהל' }) });
+      await say(c, 'נשמר.');
+    };
+    if (u.tz === undefined) await askTz();
     for (;;) {
       const count = u.msgs?.length || 0;
-      const k = await key(c, (count ? `יש לך ${count} הודעות חדשות. ` : '') + 'לשיחה הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרות נוספות 5.' + (boss ? ' לניהול הקש 0.' : ''));
+      const k = await key(c, (count ? `יש לך ${count} הודעות חדשות. ` : '') + 'לשיחה הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרות נוספות 5. להגדרת צינתוק 6.' + (boss ? ' לניהול הקש 0.' : ''));
       if (k === '1') {
         const now = (await load())[phone] || {};
         if (!boss) {
@@ -222,12 +249,13 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
         u.msgs = [];
       }
       if (k === '5') await settings(c, u);
+      if (k === '6') await askTz();
       if (k === '0' && boss) await admin(c);
     }
   }
 
   const store = {
-    load, update,
+    load, update, deliver, tzintuk,
     addMinutes: (phone, n) => update(phone, x => ({ day: today(), used: day(x).used, bonus: day(x).bonus + n * 60 })),
     remove: phone => (queue = queue.catch(() => {}).then(async () => {
       const all = await load();
