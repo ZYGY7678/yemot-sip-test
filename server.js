@@ -148,6 +148,7 @@ function endCall(reason, sendBye) {
   c.onEnd?.();
   log(`השיחה הסתיימה (${reason}). חבילות שמע שהתקבלו: ${c.received}`);
   clearInterval(c.timer);
+  log(`עיכובי שרת בשיחה: ${c.lags || 0}, הארוך ביותר: ${c.worst || 0} אלפיות`);
   clearInterval(c.okTimer);
   clearTimeout(c.limit);
   try { c.ws && c.ws.close(); } catch {}
@@ -312,9 +313,17 @@ function startMedia(c) {
     c.ws.send(JSON.stringify({ realtimeInput: { audio: { data: pcm.toString('base64'), mimeType: 'audio/pcm;rate=16000' } } }));
   });
   let next = Date.now();
+  c.wait = 0;
+  let tick = Date.now();
+  c.lags = 0; c.worst = 0;
   c.timer = setInterval(() => {
+    const gap = Date.now() - tick;
+    tick = Date.now();
+    if (gap > 60) { c.lags++; c.worst = Math.max(c.worst, gap); }
     // שיחה תקועה (הניתוק לא הגיע) חוסמת את השיחה הבאה
     if (call === c && Date.now() - c.lastRtp > 60000) return endCall('אין שמע מהמתקשר', true);
+    // אחרי עיכוב גדול לא שולחים צרור חבילות, כי הוא נזרק בדרך
+    if (Date.now() - next > 200) next = Date.now();
     while (Date.now() >= next) {
       next += 20;
       const p = Buffer.alloc(172, silence);
@@ -322,7 +331,10 @@ function startMedia(c) {
       p.writeUInt16BE(seq = (seq + 1) & 65535, 2);
       p.writeUInt32BE(ts = (ts + 160) >>> 0, 4);
       ssrc.copy(p, 8);
-      c.out.splice(0, 160).forEach((b, i) => { p[12 + i] = b; });
+      // צוברים 200 אלפיות שמע לפני ניגון, כדי שעיכוב קטן לא יחתוך מילים
+      if (!c.playing && c.out.length && (c.out.length >= 1600 || ++c.wait >= 10)) c.playing = true;
+      (c.playing ? c.out.splice(0, 160) : []).forEach((b, i) => { p[12 + i] = b; });
+      if (!c.out.length) { c.playing = false; c.wait = 0; }
       c.rtp.send(p, c.dest.port, c.dest.address, () => {});
     }
   }, 10);
