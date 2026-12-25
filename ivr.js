@@ -86,7 +86,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }
   // שיחה בתפריט של ימות: שולחים פקודה ומחכים לבקשה הבאה עם התשובה
   function turn(c, prompt, max) {
-    const name = 'v' + ++c.n, text = say2([...c.msgs.splice(0), prompt].join(' '));
+    const name = 'v' + ++c.n, text = msg(...c.msgs.splice(0), prompt);
     const answer = new Promise(r => (c.next = q => r(q.getAll(name).pop() || '')));
     c.reply(max ? `read=${text}=${name},no,${max},1,${max > 1 ? 4 : 10},No,no,no` : `read=${text}=${name},no,record,/botjoin,${c.id}-${name},no,no,no,1,30`);
     return answer;
@@ -326,7 +326,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
 
   // הרשמה דרך מודול API של ימות: ימות מקליטה, Gemini מתמלל
   const say2 = t => 't-' + t.replace(/[.\-,=&"']/g, ' ');
-  const record = (name, prompt, id) => `read=${say2(prompt)}=${name},no,record,/botjoin,${id}-${name},no,no,no,1,30`;
+  const record = (name, prompt, id) => `read=${msg(prompt)}=${name},no,record,/botjoin,${id}-${name},no,no,no,1,30`;
   async function heard(path) {
     const what = 'ivr2:' + (path.startsWith('/') ? path : '/' + path) + (/\.wav$/i.test(path) ? '' : '.wav');
     const r = await fetch('https://www.call2all.co.il/ym/api/DownloadFile?' + new URLSearchParams({ token: KEY || PASS, path: what }), { signal: AbortSignal.timeout(20000) });
@@ -344,14 +344,14 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       setTimeout(() => sessions.delete(id), 30 * 60000).unref();
       const end = () => {
         sessions.delete(id);
-        c.reply(c.go || (c.msgs.length ? `id_list_message=${say2(c.msgs.join(' '))}&` : '') + 'go_to_folder=hangup');
+        c.reply(c.go || (c.msgs.length ? `id_list_message=${msg(...c.msgs)}&` : '') + 'go_to_folder=hangup');
       };
       run(c).then(end, e => { log('שגיאת תפריט: ' + e.message); c.msgs = ['אירעה תקלה']; end(); });
     });
   }
   async function join(q, ext) {
     const phone = String(q.get('ApiPhone') || '').replace(/\D/g, '').replace(/^972/, '0');
-    const bye = t => `id_list_message=${say2(t)}&go_to_folder=hangup`;
+    const bye = t => `id_list_message=${msg(t)}&go_to_folder=hangup`;
     if (q.get('hangup') === 'yes') return 'ok';
     if (!phone) return bye('לא זוהה מספר');
     const u = (await load())[phone];
@@ -366,6 +366,47 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     await update(phone, { name: await text(name), reason: await text(reason), status: 'pending' });
     return bye('הבקשה נשלחה לאישור המנהל');
   }
+
+  // משפטים קבועים: Gemini מקריא כל אחד פעם אחת, וההקלטה נשמרת בימות
+  const STATIC = [VOICES.map((_, i) => `לקול מספר ${i + 1} הקש ${i + 1}.`).join(' '), MOODS.map(([n], i) => `ל${n} הקש ${i + 1}.`).join(' '), MENU,
+    ...["לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.", "שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.", "ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית", "id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup", "לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.", "ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2.", "אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.", "אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית", "כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.", "לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.", "ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.", "להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.", "לעברית הקש 1. לאנגלית 2. ליידיש 3.", "בקשתך עדיין ממתינה לאישור. שלום.", "הבקשה נשלחה לאישור המנהל. שלום.", "נגמרו הדקות שלך להיום. שלום.", "הקש מספר שעות ובסיום סולמית.", "הקש מספר דקות ובסיום סולמית.", "הגישה שלך לקו חסומה. שלום.", "בקשתך עדיין ממתינה לאישור", "הבקשה נשלחה לאישור המנהל", "להפעלה הקש 1. לכיבוי 2.", "נגמרו הדקות שלך להיום", ", ובסיום הקש סולמית.", "אמור את ההנחיה לבוט", "אמור את משפט הפתיחה", "לא זוהה מספר. שלום.", "הגישה שלך לקו חסומה", "ברוכים הבאים לקו. ", "אמור את שם הבוט", "אין עוד רשומות.", " לניהול הקש 0.", "לא זוהה מספר", "אין הודעות.", "אירעה תקלה", "אין הקשה"]].sort((a, b) => b.length - a.length);
+  const fileOf = t => String(parseInt(require('crypto').createHash('md5').update(t).digest('hex').slice(0, 12), 16));
+  const voiced = new Set();
+  // מפרק משפט לחלקים: הקלטה אם קיימת, אחרת הקראה של ימות
+  function sound(text) {
+    const found = STATIC.find(x => text.includes(x));
+    if (!found) return text.trim() ? [say2(text.trim())] : [];
+    const i = text.indexOf(found), name = fileOf(found);
+    return [...sound(text.slice(0, i)), voiced.has(name) ? 'f-/botvoice/' + name : say2(found), ...sound(text.slice(i + found.length))];
+  }
+  const msg = (...texts) => texts.flatMap(sound).join('.');
+  async function prepare() {
+    const what = 'ivr2:/botvoice.txt';
+    const r = await yemot('GetTextFile', { what });
+    const saved = r.contents ? JSON.parse(r.contents) : [];
+    if (Array.isArray(saved)) for (const n of saved) voiced.add(n);
+    for (const t of STATIC) {
+      const name = fileOf(t);
+      if (voiced.has(name)) continue;
+      const pcm = await tts(t), head = Buffer.alloc(44);
+      head.write('RIFF'); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVEfmt ', 8);
+      head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(24000, 24);
+      head.writeUInt32LE(48000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
+      const form = new FormData();
+      form.append('token', KEY || PASS);
+      form.append('path', `ivr2:/botvoice/${name}.wav`);
+      form.append('convertAudio', '1');
+      form.append('file', new Blob([head, pcm], { type: 'audio/wav' }), name + '.wav');
+      const up = await (await fetch('https://www.call2all.co.il/ym/api/UploadFile', { method: 'POST', body: form })).json();
+      if (up.responseStatus !== 'OK') throw new Error('העלאת הקלטה נכשלה: ' + up.message);
+      voiced.add(name);
+      await yemot('UploadTextFile', { what, contents: JSON.stringify([...voiced]) });
+      log(`הוקלט משפט ${voiced.size} מתוך ${STATIC.length}`);
+    }
+  }
+  // כשהמכסה היומית נגמרת ממשיכים מאוחר יותר
+  const later = () => prepare().catch(e => { log('ההקלטות ימשיכו בהמשך: ' + e.message.split('\n')[0]); setTimeout(later, 3 * 3600000).unref(); });
+  if (KEY || PASS) later();
 
   const handle = async c => {
     try {
