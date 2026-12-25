@@ -412,7 +412,7 @@ const web = require('./web')({ store: ivr.store, CFG, logs, log, apply: () => {
   MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
 } });
 
-http.createServer(web).listen(env.PORT || 3000);
+http.createServer((req, res) => (req.url.startsWith('/yemot') ? ivr.api : web)(req, res)).listen(env.PORT || 3000);
 
 // השרת החינמי של Render נרדם בלי פניות, ואז הקו לא עונה
 if (env.RENDER_EXTERNAL_URL) setInterval(() => fetch(env.RENDER_EXTERNAL_URL).catch(e => log('שגיאת ער: ' + e.message)), 10 * 60 * 1000);
