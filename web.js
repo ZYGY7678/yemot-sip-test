@@ -5,10 +5,27 @@ const FIELDS = [['botName', 'שם הבוט'], ['greeting', 'משפט פתיחה'
 const prompt = c => ['אתה בשיחת טלפון.', c.botName && 'שמך ' + c.botName + '.', c.mood && 'מצב הרוח שלך: ' + MOODS[c.mood] + '. הישאר בו מתחילת השיחה ועד סופה.', 'דבר בשפה נקייה וצנועה בלבד.', c.lang && 'שפה: ' + c.lang + '.', c.len && 'אורך תשובות: ' + c.len + '.', c.instr, c.info && 'מידע שאתה יודע: ' + c.info].filter(Boolean).join('\n');
 
 const PAGE = `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ניהול הקו</title>
-<style>:root{color-scheme:light dark}body{font-family:Arial,sans-serif;max-width:44rem;margin:auto;padding:1rem}label{display:block;margin-top:.7rem}input,select,textarea{box-sizing:border-box;width:100%;padding:.5rem;font-size:1rem}input[type=checkbox]{width:auto;margin-inline-end:.5rem}button{margin:.2rem;padding:.5rem .8rem}.u{border-bottom:1px solid #8886;padding:.6rem 0}pre{white-space:pre-wrap}</style>
-<h1>ניהול הקו</h1><p id="msg" role="status"></p><h2>משתמשים</h2><p id="stats"></p>
-<input id="q" placeholder="חיפוש לפי שם או מספר"><select id="flt"><option value="">כולם</option><option value="pending">ממתינים</option><option value="ok">מאושרים</option><option value="banned">חסומים</option></select>
-<button id="add">הוסף משתמש</button><button id="all">הודעה לכולם</button><button id="export">ייצוא לקובץ</button><button id="refresh">רענן</button><div id="users"></div><h2>הגדרות הבוט</h2><div id="form"></div><button id="save">שמור הגדרות</button><h2>יומן</h2><pre id="log"></pre>
+<style>:root{color-scheme:light dark;--bg:#f3f5f9;--card:#fff;--text:#1b2333;--muted:#667085;--line:#e1e5ee;--a:#4f46e5;--a2:#7c3aed;--soft:#eef0ff}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1420;--card:#181f2e;--text:#e8ebf4;--muted:#9aa4bb;--line:#2b3447;--a:#6366f1;--a2:#8b5cf6;--soft:#252c48}}
+*{box-sizing:border-box}body{font-family:system-ui,'Segoe UI',Arial,sans-serif;background:var(--bg);color:var(--text);margin:0 auto;padding:1rem;line-height:1.6}
+h1{font-size:1.5rem;color:#fff;background:linear-gradient(135deg,var(--a),var(--a2));padding:1.2rem 1.4rem;border-radius:16px;margin:0 0 1rem}
+h2{font-size:1.15rem}label{display:block;margin-top:.8rem;font-weight:600;font-size:.95rem}
+input,select,textarea{width:100%;padding:.65rem .8rem;font:inherit;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:10px}
+input[type=checkbox]{width:1.1rem;height:1.1rem;margin-inline-end:.5rem;accent-color:var(--a);vertical-align:middle}
+button{font:inherit;font-weight:600;cursor:pointer;border:0;border-radius:10px;padding:.6rem 1rem;background:var(--a);color:#fff}button:hover{filter:brightness(1.1)}button:disabled{opacity:.5}
+:focus-visible{outline:3px solid #f59e0b}
+body{max-width:52rem}textarea{min-height:6rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1rem 1.2rem;margin-bottom:1rem}section h2{margin:0 0 .6rem}
+#msg:not(:empty){background:var(--soft);border-radius:10px;padding:.7rem 1rem}
+.bar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0}.filters{display:grid;grid-template-columns:2fr 1fr;gap:.5rem}
+#stats{color:var(--muted)}.u{border:1px solid var(--line);border-radius:12px;padding:.8rem;margin-top:.6rem}
+.u button{background:var(--soft);color:var(--text);font-size:.85rem;padding:.35rem .7rem;margin:.4rem 0 0 .35rem}
+.u small{color:var(--muted);display:block}.u div:first-child{font-weight:600}
+#form{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:0 1rem;align-items:end}#save{width:100%;margin-top:1rem}
+pre{white-space:pre-wrap;word-break:break-word;background:#0b1020;color:#cbd5e1;border-radius:10px;padding:.8rem;max-height:20rem;overflow:auto;direction:rtl;font-size:.8rem}</style>
+<h1>ניהול הקו</h1><p id="msg" role="status"></p><section><h2>👥 משתמשים</h2><p id="stats"></p><div class="filters">
+<input id="q" placeholder="חיפוש לפי שם או מספר"><select id="flt"><option value="">כולם</option><option value="pending">ממתינים</option><option value="ok">מאושרים</option><option value="banned">חסומים</option></select></div><div class="bar">
+<button id="add">הוסף משתמש</button><button id="all">הודעה לכולם</button><button id="export">ייצוא לקובץ</button><button id="refresh">רענן</button></div><div id="users"></div></section><section><h2>⚙️ הגדרות הבוט</h2><div id="form"></div><button id="save">שמור הגדרות</button></section><section><h2>📋 יומן</h2><pre id="log"></pre></section>
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, text) => { const e = document.createElement(tag); if (text) e.textContent = text; return e; };
