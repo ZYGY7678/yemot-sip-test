@@ -75,7 +75,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     alive(c);
     const pcm = await tts(text);
     c.out.length = 0;
-    for (let i = 0; i + 6 <= pcm.length; i += 6) c.out.push((c.pt === 8 ? alawEnc : ulawEnc)(pcm.readInt16LE(i)));
+    for (let i = 0; i + 6 <= pcm.length; i += 6) c.out.push((c.pt === 8 ? alawEnc : ulawEnc)(Math.round((pcm.readInt16LE(i) + pcm.readInt16LE(i + 2) + pcm.readInt16LE(i + 4)) / 3)));
     while (c.out.length && !c.keys.length) { await sleep(50); alive(c); }
     c.out.length = 0;
   }
