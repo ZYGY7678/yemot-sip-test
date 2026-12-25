@@ -11,11 +11,14 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   async function gem(path, body) {
     let err = 'אין מפתח';
     for (let i = 0; i < KEYS.length; i++) {
-      const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyNo % KEYS.length] }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
-      const d = await r.json();
-      if (r.ok) return d;
-      err = d.error?.message || r.status;
+      try {
+        const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyNo % KEYS.length] }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+        const d = await r.json();
+        if (r.ok) return d;
+        err = d.error?.message || r.status;
+      } catch (e) { err = e.message; }
       keyNo++;
+      log(`מפתח נכשל, עובר לבא: ${err}`);
     }
     throw new Error(err);
   }
@@ -23,8 +26,14 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   async function tts(text) {
     if (cache.has(text)) return cache.get(text);
     models ||= (await gem('models?pageSize=1000')).models.map(m => m.name);
-    const model = env.TTS_MODEL ? 'models/' + env.TTS_MODEL : models.filter(n => /flash.*tts/.test(n)).sort().pop();
-    const d = await gem(model + ':generateContent', { contents: [{ parts: [{ text: 'קרא בקול ברור: ' + text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } } } });
+    // לכל מודל מכסה משלו: כשנגמרה בכל המפתחות, עוברים למודל ההקראה הבא
+    const list = env.TTS_MODEL ? ['models/' + env.TTS_MODEL] : models.filter(n => /tts/.test(n)).sort((a, b) => /flash/.test(b) - /flash/.test(a) || b.localeCompare(a));
+    const body = { contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } } } };
+    let d, fail = new Error('אין מודל הקראה');
+    for (const model of list) {
+      try { d = await gem(model + ':generateContent', body); break; } catch (e) { fail = e; }
+    }
+    if (!d) throw fail;
     const pcm = Buffer.from(d.candidates[0].content.parts[0].inlineData.data, 'base64');
     cache.set(text, pcm);
     return pcm;
@@ -149,13 +158,22 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     return 'ההודעה נשלחה.';
   }
 
-  async function settings(c, u) {
+  const MENU = 'לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.';
+  // מספרים 10 עד 14: אחרי 1 מחכים רגע לספרה שנייה
+  async function choice(c, prompt) {
+    let k = await key(c, prompt);
+    if (k !== '1') return k;
+    for (let t = 0; t < 40 && !c.keys.length; t++) { await sleep(50); alive(c); }
+    const next = c.keys.shift();
+    return next && next !== '#' ? k + next : k;
+  }
+
+  async function settings(c, u, k) {
     const save = async (k, v) => { u.pref = { ...u.pref, [k]: v }; await update(c.phone, { pref: u.pref }); await say(c, 'נשמר.'); };
     const pick = async (k, prompt, values) => {
       const v = values[await key(c, prompt) - 1];
       if (v !== undefined) await save(k, v);
     };
-    const k = await key(c, 'לשפה הקש 1. לאורך תשובות 2. לחיפוש באינטרנט 3. לקטיעת הבוט 4. ליצירתיות 5. לזמן המתנה 6. להנחיה אישית 7. לשם הבוט 8. למשפט פתיחה 9.');
     if (k === '1') await pick('lang', 'לעברית הקש 1. לאנגלית 2. ליידיש 3.', ['עברית', 'אנגלית', 'יידיש']);
     if (k === '2') await pick('len', 'לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.', ['משפט אחד', 'עד שלושה משפטים', 'מפורט']);
     if (k === '3') await pick('search', 'להפעלה הקש 1. לכיבוי 2.', [true, false]);
@@ -198,7 +216,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     if (!phone) return say(c, 'לא זוהה מספר. שלום.');
     if (!boss) {
       if (!u) {
-        const name = await ask(c, 'שלום. כדי להצטרף לקו, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.');
+        const name = await ask(c, 'שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.');
         const reason = await ask(c, 'אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.');
         await update(phone, { name, reason, status: 'pending' });
         return say(c, 'הבקשה נשלחה לאישור המנהל. שלום.');
@@ -216,9 +234,11 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       await say(c, 'נשמר.');
     };
     if (u.tz === undefined) await askTz();
+    let welcome = 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
-      const k = await key(c, (count ? `יש לך ${count} הודעות חדשות. ` : '') + 'לשיחה הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרות נוספות 5. להגדרת צינתוק 6.' + (boss ? ' לניהול הקש 0.' : ''));
+      const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss ? ' לניהול הקש 0.' : ''));
+      welcome = '';
       if (k === '1') {
         const now = (await load())[phone] || {};
         if (!boss) {
@@ -248,8 +268,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
         else await say(c, 'אין הודעות.');
         u.msgs = [];
       }
-      if (k === '5') await settings(c, u);
-      if (k === '6') await askTz();
+      if (k === '5') await askTz();
+      if (Number(k) >= 6 && Number(k) <= 14) await settings(c, u, String(k - 5));
       if (k === '0' && boss) await admin(c);
     }
   }
