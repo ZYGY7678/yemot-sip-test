@@ -44,6 +44,9 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24);
     wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(samples.length * 2, 40);
     samples.forEach((v, i) => wav.writeInt16LE(v, 44 + i * 2));
+    return transcribeWav(wav);
+  }
+  async function transcribeWav(wav) {
     const d = await gem('models/' + (env.SEARCH_MODEL || 'gemini-flash-latest') + ':generateContent', { contents: [{ parts: [{ text: 'תמלל בדיוק את ההקלטה. החזר רק את התמלול.' }, { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }] }] });
     return (d.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
   }
@@ -296,6 +299,34 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   // הכנת ההקלטות הקבועות מראש
   (async () => { for (const t of ['נשמר.', 'הבקשה נשלחה לאישור המנהל. שלום.']) await tts(t); })().catch(e => log('שגיאת הקלטות: ' + e.message));
 
+  // הרשמה דרך מודול API של ימות: ימות מקליטה, Gemini מתמלל
+  const say2 = t => 't-' + t.replace(/[.\-,=&"']/g, ' ');
+  const record = (name, prompt, id) => `read=${say2(prompt)}=${name},no,record,/botjoin,${id}-${name},no,no,no,1,30`;
+  async function heard(path) {
+    const what = 'ivr2:' + (path.startsWith('/') ? path : '/' + path) + (/\.wav$/i.test(path) ? '' : '.wav');
+    const r = await fetch('https://www.call2all.co.il/ym/api/DownloadFile?' + new URLSearchParams({ token: KEY || PASS, path: what }), { signal: AbortSignal.timeout(20000) });
+    const wav = Buffer.from(await r.arrayBuffer());
+    if (!r.ok || wav.toString('ascii', 0, 4) !== 'RIFF') throw new Error('הורדת ההקלטה נכשלה: ' + wav.toString().slice(0, 150));
+    return transcribeWav(wav);
+  }
+  async function join(q, ext) {
+    const phone = String(q.get('ApiPhone') || '').replace(/\D/g, '').replace(/^972/, '0');
+    const bye = t => `id_list_message=${say2(t)}&go_to_folder=hangup`;
+    if (q.get('hangup') === 'yes') return 'ok';
+    if (!phone) return bye('לא זוהה מספר');
+    const u = (await load())[phone];
+    if ((ADMIN && phone === ADMIN) || (u?.status === 'ok' && !(u.until > Date.now()))) return 'go_to_folder=/' + ext;
+    if (u?.status === 'pending') return bye('בקשתך עדיין ממתינה לאישור');
+    if (u) return bye('הגישה שלך לקו חסומה');
+    const id = String(q.get('ApiCallId') || phone).replace(/\W/g, '');
+    const name = q.getAll('name').pop(), reason = q.getAll('reason').pop();
+    if (!name) return record('name', 'ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית', id);
+    if (!reason) return record('reason', 'אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית', id);
+    const text = p => heard(p).then(t => t || 'לא נקלט').catch(e => (log(e.message), 'לא תומלל, ההקלטה בימות: ' + p));
+    await update(phone, { name: await text(name), reason: await text(reason), status: 'pending' });
+    return bye('הבקשה נשלחה לאישור המנהל');
+  }
+
   const handle = async c => {
     try {
       await run(c);
@@ -305,6 +336,19 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       log('שגיאת תפריט: ' + e.message);
       endCall('תפריט', true);
     }
-  };  handle.store = store;
+  };
+  handle.store = store;
+  handle.api = async (req, res) => {
+    let body = '';
+    for await (const d of req) { body += d; if (body.length > 1e5) return req.destroy(); }
+    const q = new URLSearchParams((req.url.split('?')[1] || '') + '&' + body);
+    let out;
+    const secret = require('crypto').createHash('sha256').update(env.ADMIN_PASSWORD || '').digest('hex');
+    if (!env.ADMIN_PASSWORD || q.get('key') !== secret) out = 'id_list_message=t-שגיאת הרשאה&go_to_folder=hangup';
+    else try { out = await join(q, String(q.get('sipext') || '9').replace(/[^\d/]/g, '')); }
+    catch (e) { log('שגיאת הרשמה: ' + e.message); out = 'id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup'; }
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(out);
+  };
   return handle;
 };
