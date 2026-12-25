@@ -107,7 +107,8 @@ api().then(d => {
 module.exports = ({ store, CFG, logs, apply, log }) => {
   const defaults = { mood: 'רגיל', len: 'עד שלושה משפטים', lang: 'עברית', voice: 'Puck', temperature: 1, silenceMs: 0, maxMinutes: 5, dailyMinutes: 10, interrupt: true, search: false, searchWord: true, searchMax: 3 };
   const set = c => { Object.assign(CFG, c, { prompt: prompt(c) }); apply(); };
-  store.readConfig().then(c => c && set(c)).catch(e => log('טעינת הגדרות נכשלה: ' + e.message));
+  const loadCfg = n => store.readConfig().then(c => c && set(c)).catch(e => { log('טעינת הגדרות נכשלה: ' + e.message); if (n < 5) setTimeout(loadCfg, 5000, n + 1).unref(); });
+  loadCfg(1);
   const hash = v => crypto.createHash('sha256').update(v).digest();
 
   return async (req, res) => {
