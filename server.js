@@ -180,13 +180,18 @@ async function webSearch(c, ws, f) {
     log('מחפש באינטרנט');
     const rules = 'ענה בעברית ובקצרה, בתוכן נקי וצנוע בלבד.' + (CFG.searchTopics ? ' מותר לענות רק בנושאים האלה: ' + CFG.searchTopics + '. בכל נושא אחר ענה רק: הנושא חסום.' : '');
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-flash-latest'}:generateContent`, {
+      let r, data;
+      for (let i = 0; i < KEYS.length; i++) {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-flash-latest'}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyIndex % KEYS.length] },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: rules }] }, contents: [{ parts: [{ text: String((f.args || {}).query || '') }] }], tools: [{ google_search: {} }] }),
         signal: AbortSignal.timeout(20000)
       });
-      const data = await r.json();
+      data = await r.json();
+      if (r.ok) break;
+      keyIndex++;
+      }
       if (!r.ok) throw new Error((data.error && data.error.message) || r.status);
       result = data.candidates[0].content.parts.map(p => p.text || '').join('');
     } catch (e) {
@@ -263,7 +268,7 @@ function startGemini(c) {
   ws.onclose = e => {
     if (call !== c) return;
     log(`Gemini נסגר: ${e.code} ${e.reason}`);
-    if (!c.ready || /quota|exhaust|rate|api key/i.test(e.reason)) {
+    if (!c.ready || /quota|exhaust|rate|api key|billing|resource|permission/i.test(e.reason)) {
       c.tries = (c.tries || 0) + 1;
       if (c.tries < KEYS.length) {
         keyIndex++;
@@ -280,7 +285,9 @@ function startMedia(c) {
   let seq = 0, ts = 0;
   const ssrc = crypto.randomBytes(4);
   const silence = c.pt === 8 ? 0xD5 : 0xFF;
+  c.lastRtp = Date.now();
   c.rtp.on('message', (m, r) => {
+    c.lastRtp = Date.now();
     if (m.length <= 12 || (m[0] >> 6) !== 2 || ![c.pt, c.dtmf].includes(m[1] & 127)) return;
     if (!c.received) log('✅ מגיע שמע מהמתקשר');
     c.received++;
@@ -306,6 +313,8 @@ function startMedia(c) {
   });
   let next = Date.now();
   c.timer = setInterval(() => {
+    // שיחה תקועה (הניתוק לא הגיע) חוסמת את השיחה הבאה
+    if (call === c && Date.now() - c.lastRtp > 60000) return endCall('אין שמע מהמתקשר', true);
     while (Date.now() >= next) {
       next += 20;
       const p = Buffer.alloc(172, silence);
@@ -392,6 +401,9 @@ const web = require('./web')({ store: ivr.store, CFG, logs, log, apply: () => {
 } });
 
 http.createServer(web).listen(env.PORT || 3000);
+
+// השרת החינמי של Render נרדם בלי פניות, ואז הקו לא עונה
+if (env.RENDER_EXTERNAL_URL) setInterval(() => fetch(env.RENDER_EXTERNAL_URL).catch(e => log('שגיאת ער: ' + e.message)), 10 * 60 * 1000);
 
 if (!SERVER || !USER || !PASS) log('חסרים SIP_SERVER / SIP_USERNAME / SIP_PASSWORD');
 else sock.bind(0, () => {
