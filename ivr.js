@@ -74,7 +74,9 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }));
 
   const alive = c => { if (c.dead) throw new Error('נותק'); };
+  const sessions = new Map(), ready = new Map();
   async function say(c, text) {
+    if (c.web) return void c.msgs.push(text);
     alive(c);
     const pcm = await tts(text);
     c.out.length = 0;
@@ -82,7 +84,15 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     while (c.out.length && !c.keys.length) { await sleep(50); alive(c); }
     c.out.length = 0;
   }
-  async function key(c, prompt) {
+  // שיחה בתפריט של ימות: שולחים פקודה ומחכים לבקשה הבאה עם התשובה
+  function turn(c, prompt, max) {
+    const name = 'v' + ++c.n, text = say2([...c.msgs.splice(0), prompt].join(' '));
+    const answer = new Promise(r => (c.next = q => r(q.getAll(name).pop() || '')));
+    c.reply(max ? `read=${text}=${name},no,${max},1,${max > 1 ? 4 : 10},No,no,no` : `read=${text}=${name},no,record,/botjoin,${c.id}-${name},no,no,no,1,30`);
+    return answer;
+  }
+  async function key(c, prompt, max = 1) {
+    if (c.web) return turn(c, prompt, max);
     c.keys.length = 0;
     for (let tries = 0; tries < 3; tries++) {
       await say(c, prompt);
@@ -91,6 +101,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     throw new Error('אין הקשה');
   }
   async function number(c, prompt) {
+    if (c.web) return Number(await turn(c, prompt, 4)) || 0;
     let n = '', k = await key(c, prompt);
     while (k !== '#' && n.length < 4) {
       n += k;
@@ -100,6 +111,11 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     return Number(n) || 0;
   }
   async function ask(c, prompt) {
+    for (let tries = 0; c.web && tries < 3; tries++) {
+      const text = await heard(await turn(c, prompt, 0));
+      if (text && await key(c, `נקלט ${text} לאישור הקש 1 להקלטה מחדש הקש 2`) === '1') return text;
+    }
+    if (c.web) throw new Error('לא נקלט');
     for (let tries = 0; tries < 3; tries++) {
       await say(c, prompt);
       c.keys.length = 0;
@@ -164,6 +180,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const MENU = 'לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.';
   // מספרים 10 עד 14: אחרי 1 מחכים רגע לספרה שנייה
   async function choice(c, prompt) {
+    if (c.web) return key(c, prompt, 2);
     let k = await key(c, prompt);
     if (k !== '1') return k;
     for (let t = 0; t < 40 && !c.keys.length; t++) { await sleep(50); alive(c); }
@@ -212,6 +229,22 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     await say(c, 'אין עוד רשומות.');
   }
 
+  async function talk(c, u, boss) {
+    const phone = c.phone;
+    if (!boss) {
+      const now = (await load())[phone] || {};
+      if (left(now) <= 0) return say(c, 'נגמרו הדקות שלך להיום. שלום.');
+      const start = Date.now();
+      c.quota = setTimeout(() => endCall('נגמרה המכסה היומית', true), left(now) * 1000);
+      c.onEnd = () => update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
+    }
+    c.voice = u.voice;
+    c.mood = u.mood;
+    c.pref = u.pref;
+    c.message = f => message(c, f);
+    return startGemini(c);
+  }
+
   async function run(c) {
     const phone = phoneOf(c.caller), boss = !!ADMIN && phone === ADMIN;
     log('מתקשר: ' + (phone || c.caller));
@@ -229,6 +262,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
     u ||= {};
     c.phone = phone;
+    // מי שבחר לדבר בתפריט של ימות עובר ישר לבוט
+    if (!c.web && Date.now() - (ready.get(phone) || 0) < 60000) { ready.delete(phone); return talk(c, u, boss); }
     const askTz = async () => {
       const k = await key(c, 'לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.');
       if (k !== '1' && k !== '2') return;
@@ -243,18 +278,11 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss ? ' לניהול הקש 0.' : ''));
       welcome = '';
       if (k === '1') {
-        const now = (await load())[phone] || {};
-        if (!boss) {
-          if (left(now) <= 0) { await say(c, 'נגמרו הדקות שלך להיום. שלום.'); return; }
-          const start = Date.now();
-          c.quota = setTimeout(() => endCall('נגמרה המכסה היומית', true), left(now) * 1000);
-          c.onEnd = () => update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
-        }
-        c.voice = u.voice;
-        c.mood = u.mood;
-        c.pref = u.pref;
-        c.message = f => message(c, f);
-        return startGemini(c);
+        if (!c.web) return talk(c, u, boss);
+        if (!boss && left((await load())[phone] || {}) <= 0) return say(c, 'נגמרו הדקות שלך להיום');
+        ready.set(phone, Date.now());
+        c.go = 'go_to_folder=/' + c.ext;
+        return;
       }
       if (k === '2') {
         const v = VOICES[await key(c, VOICES.map((_, i) => `לקול מספר ${i + 1} הקש ${i + 1}.`).join(' ')) - 1];
@@ -296,9 +324,6 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
   };
 
-  // הכנת ההקלטות הקבועות מראש
-  (async () => { for (const t of ['נשמר.', 'הבקשה נשלחה לאישור המנהל. שלום.']) await tts(t); })().catch(e => log('שגיאת הקלטות: ' + e.message));
-
   // הרשמה דרך מודול API של ימות: ימות מקליטה, Gemini מתמלל
   const say2 = t => 't-' + t.replace(/[.\-,=&"']/g, ' ');
   const record = (name, prompt, id) => `read=${say2(prompt)}=${name},no,record,/botjoin,${id}-${name},no,no,no,1,30`;
@@ -309,13 +334,28 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     if (!r.ok || wav.toString('ascii', 0, 4) !== 'RIFF') throw new Error('הורדת ההקלטה נכשלה: ' + wav.toString().slice(0, 150));
     return transcribeWav(wav);
   }
+  function menu(q, phone, ext) {
+    const id = String(q.get('ApiCallId') || phone).replace(/\W/g, '');
+    let c = sessions.get(id);
+    return new Promise(reply => {
+      if (c?.next) { c.reply = reply; return c.next(q); }
+      c = { web: true, id, ext, n: 0, msgs: [], keys: [], caller: `sip:${phone}@yemot`, reply };
+      sessions.set(id, c);
+      setTimeout(() => sessions.delete(id), 30 * 60000).unref();
+      const end = () => {
+        sessions.delete(id);
+        c.reply(c.go || (c.msgs.length ? `id_list_message=${say2(c.msgs.join(' '))}&` : '') + 'go_to_folder=hangup');
+      };
+      run(c).then(end, e => { log('שגיאת תפריט: ' + e.message); c.msgs = ['אירעה תקלה']; end(); });
+    });
+  }
   async function join(q, ext) {
     const phone = String(q.get('ApiPhone') || '').replace(/\D/g, '').replace(/^972/, '0');
     const bye = t => `id_list_message=${say2(t)}&go_to_folder=hangup`;
     if (q.get('hangup') === 'yes') return 'ok';
     if (!phone) return bye('לא זוהה מספר');
     const u = (await load())[phone];
-    if ((ADMIN && phone === ADMIN) || (u?.status === 'ok' && !(u.until > Date.now()))) return 'go_to_folder=/' + ext;
+    if ((ADMIN && phone === ADMIN) || (u?.status === 'ok' && !(u.until > Date.now()))) return menu(q, phone, ext);
     if (u?.status === 'pending') return bye('בקשתך עדיין ממתינה לאישור');
     if (u) return bye('הגישה שלך לקו חסומה');
     const id = String(q.get('ApiCallId') || phone).replace(/\W/g, '');
