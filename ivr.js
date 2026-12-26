@@ -6,6 +6,8 @@ const VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus'];
 const MOODS = [['רגיל', 'ידידותי וענייני'], ['עצבני', 'עצבני וחסר סבלנות, רוטן ומתלונן, בלי קללות'], ['שמח', 'שמח ונלהב'], ['רגוע', 'רגוע ואיטי'], ['ציני', 'ציני ועוקצני'], ['רשמי', 'רשמי ומנומס']];
 // שם לפנייה אישית: בלי תווים מיוחדים, ובלי הודעות כשל של התמלול
 const cleanName = n => /^(לא נקלט|לא תומלל)/.test(n || '') ? '' : String(n || '').replace(/[^\p{L}\p{M} '\-׳״]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+// הגדרות בטקסט חופשי, שאפשר להכניס דרכן הנחיה לבוט: למנהל בלבד
+const FREE_TEXT = ['instr', 'botName', 'greeting'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} }) => {
@@ -167,7 +169,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       silenceMs: { 'קצרה': 300, 'רגילה': 0, 'ארוכה': 1500 }
     };
     let v;
-    if (['instr', 'botName', 'greeting'].includes(setting)) v = value.slice(0, 300);
+    if (FREE_TEXT.includes(setting) && !c.boss) return 'ההגדרה הזאת זמינה רק למנהל הקו.';
+    if (FREE_TEXT.includes(setting)) v = value.slice(0, 300);
     else {
       const list = options[setting];
       if (!list) return 'אין הגדרה כזאת.';
@@ -254,7 +257,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     if (k === '5') await pick('temperature', 'ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.', [0.3, 1, 1.6]);
     if (k === '6') await pick('silenceMs', 'להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.', [300, 0, 1500]);
     const spoken = { 7: ['instr', 'אמור את ההנחיה לבוט'], 8: ['botName', 'אמור את שם הבוט'], 9: ['greeting', 'אמור את משפט הפתיחה'] }[k];
-    if (spoken) await save(spoken[0], await ask(c, spoken[1] + ', ובסיום הקש סולמית.'));
+    if (spoken && !c.boss) await say(c, 'האפשרות זמינה רק למנהל הקו.');
+    else if (spoken) await save(spoken[0], await ask(c, spoken[1] + ', ובסיום הקש סולמית.'));
   }
 
   async function admin(c) {
@@ -301,7 +305,10 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
     c.voice = u.voice;
     c.mood = u.mood;
-    c.pref = u.pref;
+    c.boss = boss;
+    c.pref = { ...u.pref };
+    // הנחיות שנשמרו בעבר אצל משתמש רגיל לא מופעלות
+    if (!boss) for (const k of FREE_TEXT) delete c.pref[k];
     c.userName = cleanName(u.name);
     c.userKey = require('./join').unseal(u.key); // מפתח אישי מהאתר
     c.message = f => message(c, f);
@@ -331,6 +338,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
     u ||= {};
     c.phone = phone;
+    c.boss = boss;
     // מי שבחר לדבר בתפריט של ימות עובר ישר לבוט
     if (!c.web && Date.now() - (ready.get(phone) || 0) < 60000) { ready.delete(phone); return talk(c, u, boss); }
     const askTz = async () => {
