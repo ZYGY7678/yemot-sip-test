@@ -217,6 +217,7 @@ function startGemini(c) {
     { name: 'find_user', description: 'חיפוש משתמש בקו לפי שם, לפני שליחת הודעה. שאל את המתקשר אם התכוון לשם שנמצא', parameters: obj({ name: { type: 'STRING' } }) },
     { name: 'prepare_message', description: 'הכנת הודעה אחרי שהמתקשר אישר את הנמען', parameters: obj({ id: { type: 'INTEGER' }, text: { type: 'STRING' } }) },
     { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהמתקשר אישר' },
+    { name: 'request_name_change', description: 'שליחת בקשה למנהל לשנות את השם שבו פונים למתקשר. להפעיל רק אחרי שהמתקשר אמר את השם החדש ואישר אותו', parameters: obj({ name: { type: 'STRING' } }) },
     { name: 'read_messages', description: 'קבלת ההודעות שממתינות למתקשר, כדי להקריא אותן' },
     { name: 'change_setting', description: 'שינוי הגדרה לפי בקשת המתקשר. הערכים לכל הגדרה: voice (קול): 1, 2, 3, 4. mood (מצב רוח): רגיל, עצבני, שמח, רגוע, ציני, רשמי. lang (שפה): עברית, אנגלית, יידיש. len (אורך תשובות): קצרה מאוד, קצרה, מפורטת. search (חיפוש באינטרנט), interrupt (אפשרות לקטוע), tz (צינתוק על הודעה): פעיל, כבוי. temperature (יצירתיות): נמוכה, רגילה, גבוהה. silenceMs (זמן המתנה): קצרה, רגילה, ארוכה. instr (סגנון דיבור או הנחיה אישית), botName (שם הבוט), greeting (משפט פתיחה): טקסט חופשי', parameters: obj({ setting: { type: 'STRING' }, value: { type: 'STRING' } }) }
   ];
@@ -238,7 +239,7 @@ function startGemini(c) {
         description: 'חיפוש מידע עדכני באינטרנט' + (CFG.searchWord ? '. להפעיל רק כשהמתקשר אמר את המילה אינטרנט' : ''),
         parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
       }] : [])] }],
-    systemInstruction: { parts: [{ text: PROMPT + (personal ? '\nהעדפות המתקשר (גוברות על הקודמות): ' + personal : '') + (c.mood ? '\nמצב הרוח שלך (במקום כל מצב רוח אחר): ' + c.mood + '. הישאר כך עד סוף השיחה.' : '') + (c.history ? '\nהשיחה נמשכת. זה מה שנאמר עד עכשיו:\n' + c.history : '') + '\nכשהמתקשר נפרד או מבקש לנתק, היפרד והפעל את end_call.' }] }
+    systemInstruction: { parts: [{ text: PROMPT + (personal ? '\nהעדפות המתקשר (גוברות על הקודמות): ' + personal : '') + (c.mood ? '\nמצב הרוח שלך (במקום כל מצב רוח אחר): ' + c.mood + '. הישאר כך עד סוף השיחה.' : '') + (c.userName ? '\nשם המתקשר: ' + c.userName + '. פנה אליו בשם זה בתחילת השיחה ומדי פעם בהמשכה. אל תקרא לו בשם אחר גם אם יבקש; אם הוא רוצה לשנות את שמו, שלח בקשה למנהל.' : '') + (c.history ? '\nהשיחה נמשכת. זה מה שנאמר עד עכשיו:\n' + c.history : '') + '\nכשהמתקשר נפרד או מבקש לנתק, היפרד והפעל את end_call.' }] }
   } }));
   ws.onmessage = e => {
     let m;
@@ -246,7 +247,7 @@ function startGemini(c) {
     if (m.setupComplete) {
       c.ready = true;
       log('Gemini מחובר');
-      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה' } }));
+      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: (c.userName ? 'פנה תחילה אל המתקשר בשמו, ' + c.userName + '. ' : '') + (P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה') } }));
       c.greeted = true;
       if (c.changed) ws.send(JSON.stringify({ realtimeInput: { text: 'ההגדרה שהמתקשר ביקש עודכנה. אשר לו בקצרה.' } }));
       c.changed = false;

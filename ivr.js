@@ -4,6 +4,8 @@ const phoneOf = v => (String(v || '').match(/sip:\+?(\d+)@/) || [])[1]?.replace(
 const ADMIN = String(env.ADMIN_PHONE || '').replace(/\D/g, '');
 const VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus'];
 const MOODS = [['רגיל', 'ידידותי וענייני'], ['עצבני', 'עצבני וחסר סבלנות, רוטן ומתלונן, בלי קללות'], ['שמח', 'שמח ונלהב'], ['רגוע', 'רגוע ואיטי'], ['ציני', 'ציני ועוקצני'], ['רשמי', 'רשמי ומנומס']];
+// שם לפנייה אישית: בלי תווים מיוחדים, ובלי הודעות כשל של התמלול
+const cleanName = n => /^(לא נקלט|לא תומלל)/.test(n || '') ? '' : String(n || '').replace(/[^\p{L}\p{M} '\-׳״]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} }) => {
@@ -192,6 +194,13 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   async function message(c, f) {
     const args = f.args || {};
     if (f.name === 'change_setting') return change(c, String(args.setting), String(args.value ?? '').trim());
+    if (f.name === 'request_name_change') {
+      const newName = cleanName(args.name);
+      if (!newName) return 'השם לא ברור. בקש מהמתקשר לומר אותו שוב.';
+      await update(c.phone, { newName });
+      if (ADMIN && ADMIN !== c.phone) await deliver(ADMIN, c.userName || c.phone, 'בקשה לשינוי שם ל' + newName + ', ממתינה לאישור בתפריט הניהול.');
+      return 'הבקשה נשלחה למנהל. השם ישתנה רק אחרי אישורו.';
+    }
     if (f.name === 'read_messages') {
       const msgs = (await load())[c.phone]?.msgs || [];
       if (msgs.length) await update(c.phone, x => ({ msgs: (x.msgs || []).slice(msgs.length) }));
@@ -249,7 +258,15 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }
 
   async function admin(c) {
-    const k = await key(c, 'ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2.');
+    const k = await key(c, 'ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3.');
+    if (k === '3') {
+      for (const [phone, u] of Object.entries(await load()).filter(([, u]) => u.newName)) {
+        const a = await key(c, `${u.name}, מבקש לשנות את השם ל${u.newName}. לאישור הקש 1, לדחייה הקש 2, לדילוג הקש 3.`);
+        if (a === '1') await update(phone, { name: u.newName, newName: '' });
+        if (a === '2') await update(phone, { newName: '' });
+      }
+      return say(c, 'אין עוד רשומות.');
+    }
     const list = Object.entries(await load()).filter(([, u]) => k === '1' ? u.status === 'pending' : u.status !== 'pending');
     for (const [phone, u] of list) {
       const who = `${u.name}, מספר ${phone.split('').join(' ')}`;
@@ -285,6 +302,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     c.voice = u.voice;
     c.mood = u.mood;
     c.pref = u.pref;
+    c.userName = cleanName(u.name);
     c.message = f => message(c, f);
     const apiId = handed.get(phone);
     handed.delete(phone);
@@ -322,7 +340,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       await say(c, 'נשמר.');
     };
     if (u.tz === undefined) await askTz();
-    let welcome = 'ברוכים הבאים לקו. ';
+    let welcome = (cleanName(u.name) ? `שלום ${cleanName(u.name)}. ` : '') + 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
       const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss && c.web ? ' לניהול הקש 0.' : ''));
@@ -432,7 +450,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
 
   // משפטים קבועים: Gemini מקריא כל אחד פעם אחת, וההקלטה נשמרת בימות
   const STATIC = [VOICES.map((_, i) => `לקול מספר ${i + 1} הקש ${i + 1}.`).join(' '), MOODS.map(([n], i) => `ל${n} הקש ${i + 1}.`).join(' '), MENU,
-    ...["לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.", "שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.", "ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית", "id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup", "לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.", "ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2.", "אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.", "אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית", "כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.", "לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.", "ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.", "להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.", "לעברית הקש 1. לאנגלית 2. ליידיש 3.", "בקשתך עדיין ממתינה לאישור. שלום.", "הבקשה נשלחה לאישור המנהל. שלום.", "נגמרו הדקות שלך להיום. שלום.", "הקש מספר שעות ובסיום סולמית.", "הקש מספר דקות ובסיום סולמית.", "הגישה שלך לקו חסומה. שלום.", "בקשתך עדיין ממתינה לאישור", "הבקשה נשלחה לאישור המנהל", "להפעלה הקש 1. לכיבוי 2.", "נגמרו הדקות שלך להיום", ", ובסיום הקש סולמית.", "אמור את ההנחיה לבוט", "אמור את משפט הפתיחה", "לא זוהה מספר. שלום.", "הגישה שלך לקו חסומה", "ברוכים הבאים לקו. ", "אמור את שם הבוט", "אין עוד רשומות.", " לניהול הקש 0.", "לא זוהה מספר", "אין הודעות.", "אירעה תקלה", "אין הקשה"]].sort((a, b) => b.length - a.length);
+    ...["לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.", "שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.", "ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית", "id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup", "לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.", "ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3.", "אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.", "אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית", "כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.", "לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.", "ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.", "להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.", "לעברית הקש 1. לאנגלית 2. ליידיש 3.", "בקשתך עדיין ממתינה לאישור. שלום.", "הבקשה נשלחה לאישור המנהל. שלום.", "נגמרו הדקות שלך להיום. שלום.", "הקש מספר שעות ובסיום סולמית.", "הקש מספר דקות ובסיום סולמית.", "הגישה שלך לקו חסומה. שלום.", "בקשתך עדיין ממתינה לאישור", "הבקשה נשלחה לאישור המנהל", "להפעלה הקש 1. לכיבוי 2.", "נגמרו הדקות שלך להיום", ", ובסיום הקש סולמית.", "אמור את ההנחיה לבוט", "אמור את משפט הפתיחה", "לא זוהה מספר. שלום.", "הגישה שלך לקו חסומה", "ברוכים הבאים לקו. ", "אמור את שם הבוט", "אין עוד רשומות.", " לניהול הקש 0.", "לא זוהה מספר", "אין הודעות.", "אירעה תקלה", "אין הקשה"]].sort((a, b) => b.length - a.length);
   const fileOf = t => String(parseInt(require('crypto').createHash('md5').update(t).digest('hex').slice(0, 12), 16));
   const voiced = new Set();
   // מפרק משפט לחלקים: הקלטה אם קיימת, אחרת הקראה של ימות
