@@ -263,7 +263,7 @@ function startGemini(c) {
     if (m.setupComplete) {
       c.ready = true;
       log('Gemini מחובר');
-      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: (c.userName ? 'פנה תחילה אל המתקשר בשמו, ' + c.userName + '. ' : '') + (P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה') } }));
+      if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: (c.tape ? 'בתחילת דבריך אמור: לידיעתך, השיחה מוקלטת לצורכי בקרה. ' : '') + (c.userName ? 'פנה תחילה אל המתקשר בשמו, ' + c.userName + '. ' : '') + (P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה') } }));
       c.greeted = true;
       if (c.changed) ws.send(JSON.stringify({ realtimeInput: { text: 'ההגדרה שהמתקשר ביקש עודכנה. אשר לו בקצרה.' } }));
       c.changed = false;
@@ -345,6 +345,7 @@ function startMedia(c) {
       if ((m[13] & 128) && stamp !== c.stamp) { c.stamp = stamp; c.keys.push('0123456789*#'[m[12]]); }
       return;
     }
+    if (c.tape) for (const x of m.subarray(12)) c.inQ.push(c.pt === 8 ? alawDec(x) : ulawDec(x));
     if (c.rec) for (const x of m.subarray(12)) c.rec.push(c.pt === 8 ? alawDec(x) : ulawDec(x));
     if (!c.ready || c.ws.readyState !== 1) return;
     let start = 12 + (m[0] & 15) * 4;
@@ -383,6 +384,12 @@ function startMedia(c) {
       (c.playing ? c.out.splice(0, 160) : []).forEach((b, i) => { p[12 + i] = b; });
       if (!c.out.length) { c.playing = false; c.wait = 0; }
       c.rtp.send(p, c.dest.port, c.dest.address, () => {});
+      if (c.tape) { // הקלטה: ערבוב שני הצדדים
+        const heard = c.inQ.splice(0, 160), mix = Buffer.alloc(320);
+        if (c.inQ.length > 1600) c.inQ.splice(0, c.inQ.length - 320);
+        for (let i = 0; i < 160; i++) mix.writeInt16LE(Math.max(-32768, Math.min(32767, (heard[i] || 0) + (c.pt === 8 ? alawDec(p[12 + i]) : ulawDec(p[12 + i])))), i * 2);
+        c.tape.push(mix);
+      }
     }
   }, 10);
 }

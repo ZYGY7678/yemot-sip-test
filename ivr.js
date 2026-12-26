@@ -268,8 +268,92 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     else if (spoken) await save(spoken[0], await ask(c, spoken[1] + ', ובסיום הקש סולמית.'));
   }
 
+  const spell = p => p.split('').join(' ');
+  const statusOf = u => u.status === 'pending' ? 'ממתין לאישור' : u.status !== 'ok' ? 'חסום' : u.until > Date.now() ? 'מורחק זמנית' : 'מאושר';
+  // הקשת מספר טלפון (הניהול זמין רק מתפריט ימות)
+  const askPhone = async (c, prompt) => String(await turn(c, prompt, 10)).replace(/\D/g, '').replace(/^972/, '0');
+
+  async function upload(path, wav) {
+    const send = async token => {
+      const form = new FormData();
+      form.append('token', token);
+      form.append('path', path);
+      form.append('convertAudio', '1');
+      form.append('file', new Blob([wav], { type: 'audio/wav' }), path.split('/').pop());
+      return (await fetch('https://www.call2all.co.il/ym/api/UploadFile', { method: 'POST', body: form, signal: AbortSignal.timeout(120000) })).json();
+    };
+    let r = await send(KEY || PASS);
+    if (KEY && PASS && /token is invalid/i.test(r.message || '')) r = await send(PASS);
+    if (r.responseStatus !== 'OK') throw new Error(r.message || r.responseStatus);
+  }
+
+  // שמירת הקלטת השיחה בימות ורישום אצל המשתמש
+  async function saveCall(phone, chunks) {
+    const pcm = Buffer.concat(chunks), head = Buffer.alloc(44);
+    if (pcm.length < 16000) return;
+    head.write('RIFF'); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVEfmt ', 8);
+    head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(8000, 24);
+    head.writeUInt32LE(16000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
+    const time = Date.now(), name = String(time);
+    await upload(`ivr2:/botrec/${phone}/${name}.wav`, Buffer.concat([head, pcm]));
+    await update(phone, u => ({ recs: [...(u.recs || []), { f: name, t: time }] }));
+    log('הקלטת השיחה נשמרה בימות');
+  }
+
+  async function listen(c, phone) {
+    const u = (await load())[phone];
+    const recs = [...(u?.recs || [])].reverse();
+    if (!recs.length) return say(c, 'אין שיחות מוקלטות.');
+    for (let n = 0; n < recs.length;) {
+      const when = new Date(recs[n].t).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+      c.msgs.push(`שיחה ${n + 1} מתוך ${recs.length}, ${when.replace(/[.:]/g, ' ')}`, `f-/botrec/${phone}/${recs[n].f}`);
+      const a = await key(c, 'להשמעה חוזרת הקש 1, לשיחה הבאה 2, ליציאה 3.');
+      if (a === '3') return;
+      if (a !== '1') n++;
+    }
+    await say(c, 'אין עוד שיחות.');
+  }
+
+  async function byNumber(c) {
+    const phone = await askPhone(c, 'הקש מספר טלפון ובסיום סולמית.');
+    if (phone.length < 9) return say(c, 'מספר לא תקין.');
+    const u = (await load())[phone];
+    const who = u ? `${u.name || 'ללא שם'}, ${statusOf(u)}` : 'מספר שאינו רשום';
+    const a = await key(c, `${who}. לאישור הקש 1, להרחקה זמנית 2, לצמיתות 3, להוספת דקות להיום 4, ליציאה 5.`);
+    if (a === '1') await update(phone, { status: 'ok', until: 0 });
+    else if (a === '2') {
+      const hours = await number(c, 'הקש מספר שעות ובסיום סולמית.');
+      if (!hours) return;
+      await update(phone, { status: 'ok', until: Date.now() + hours * 3600000 });
+    } else if (a === '3') await update(phone, { status: 'banned', until: 0 });
+    else if (a === '4') {
+      const min = await number(c, 'הקש מספר דקות ובסיום סולמית.');
+      if (!min) return;
+      await update(phone, x => ({ day: today(), used: day(x).used, bonus: day(x).bonus + min * 60 }));
+    } else return;
+    await say(c, 'נשמר.');
+  }
+
+  async function calls(c) {
+    const phone = await askPhone(c, 'הקש מספר טלפון ובסיום סולמית. לבחירה מרשימה הקש 0 וסולמית.');
+    if (phone !== '0') return listen(c, phone);
+    for (const [p, u] of Object.entries(await load()).filter(([, u]) => u.recs?.length)) {
+      const a = await key(c, `${u.name || 'ללא שם'}, מספר ${spell(p)}. להאזנה הקש 1, למשתמש הבא 2, ליציאה 3.`);
+      if (a === '3') return;
+      if (a === '1') await listen(c, p);
+    }
+    await say(c, 'אין עוד רשומות.');
+  }
+
   async function admin(c) {
-    const k = await key(c, 'ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3.');
+    const k = await key(c, 'ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3. לשמיעת שמות המשתתפים הקש 4. לאישור או הרחקה לפי מספר הקש 5. להאזנה לשיחות הקש 6.');
+    if (k === '4') {
+      const all = Object.entries(await load());
+      for (const [phone, u] of all) c.msgs.push(`${u.name || 'ללא שם'}, מספר ${spell(phone)}, ${statusOf(u)}.`);
+      return say(c, all.length ? 'סוף הרשימה.' : 'אין עוד רשומות.');
+    }
+    if (k === '5') return byNumber(c);
+    if (k === '6') return calls(c);
     if (k === '3') {
       for (const [phone, u] of Object.entries(await load()).filter(([, u]) => u.newName)) {
         const a = await key(c, `${u.name}, מבקש לשנות את השם ל${u.newName}. לאישור הקש 1, לדחייה הקש 2, לדילוג הקש 3.`);
@@ -278,6 +362,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       }
       return say(c, 'אין עוד רשומות.');
     }
+    if (k !== '1' && k !== '2') return;
     const list = Object.entries(await load()).filter(([, u]) => k === '1' ? u.status === 'pending' : u.status !== 'pending');
     for (const [phone, u] of list) {
       const who = `${u.name}, מספר ${phone.split('').join(' ')}`;
@@ -308,7 +393,12 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       if (left(now) <= 0) return say(c, 'נגמרו הדקות שלך להיום. שלום.');
       const start = Date.now();
       c.quota = setTimeout(() => endCall(c, 'נגמרה המכסה היומית', true), left(now) * 1000);
-      c.onEnd = () => update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
+      c.tape = [];
+      c.inQ = [];
+      c.onEnd = () => {
+        update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
+        saveCall(phone, c.tape).catch(e => log('שמירת ההקלטה נכשלה: ' + e.message));
+      };
     }
     c.voice = u.voice;
     c.mood = u.mood;
@@ -466,11 +556,12 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
 
   // משפטים קבועים: Gemini מקריא כל אחד פעם אחת, וההקלטה נשמרת בימות
   const STATIC = [VOICES.map((_, i) => `לקול מספר ${i + 1} הקש ${i + 1}.`).join(' '), MOODS.map(([n], i) => `ל${n} הקש ${i + 1}.`).join(' '), MENU,
-    ...["לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.", "שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.", "ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית", "id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup", "לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.", "ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3.", "אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.", "אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית", "כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.", "לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.", "ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.", "להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.", "לעברית הקש 1. לאנגלית 2. ליידיש 3.", "בקשתך עדיין ממתינה לאישור. שלום.", "הבקשה נשלחה לאישור המנהל. שלום.", "נגמרו הדקות שלך להיום. שלום.", "הקש מספר שעות ובסיום סולמית.", "הקש מספר דקות ובסיום סולמית.", "הגישה שלך לקו חסומה. שלום.", "בקשתך עדיין ממתינה לאישור", "הבקשה נשלחה לאישור המנהל", "להפעלה הקש 1. לכיבוי 2.", "נגמרו הדקות שלך להיום", ", ובסיום הקש סולמית.", "אמור את ההנחיה לבוט", "אמור את משפט הפתיחה", "לא זוהה מספר. שלום.", "הגישה שלך לקו חסומה", "ברוכים הבאים לקו. ", "אמור את שם הבוט", "אין עוד רשומות.", " לניהול הקש 0.", "לא זוהה מספר", "אין הודעות.", "אירעה תקלה", "אין הקשה"]].sort((a, b) => b.length - a.length);
+    ...["לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.", "שלום. הקו נעול למשתמשים חדשים. כדי לבקש להצטרף, אמור את שמך הפרטי ושם המשפחה, ובסיום הקש סולמית.", "ברוכים הבאים הקו נעול למשתמשים חדשים אמרו שם פרטי ושם משפחה ובסיום הקישו סולמית", "id_list_message=t-אירעה תקלה נסו שוב מאוחר יותר&go_to_folder=hangup", "לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.", "ניהול. לבקשות הצטרפות הקש 1. לניהול משתמשים הקש 2. לבקשות שינוי שם הקש 3. לשמיעת שמות המשתתפים הקש 4. לאישור או הרחקה לפי מספר הקש 5. להאזנה לשיחות הקש 6.", "אמור למה אתה רוצה להצטרף לקו, ובסיום הקש סולמית.", "אמרו למה אתם רוצים להצטרף ובסיום הקישו סולמית", "כדי לאפשר לקטוע את הבוט הקש 1. כדי לחסום 2.", "לתשובה קצרה מאוד הקש 1. לקצרה 2. למפורטת 3.", "ליצירתיות נמוכה הקש 1. לרגילה 2. לגבוהה 3.", "להמתנה קצרה הקש 1. לרגילה 2. לארוכה 3.", "לעברית הקש 1. לאנגלית 2. ליידיש 3.", "בקשתך עדיין ממתינה לאישור. שלום.", "הבקשה נשלחה לאישור המנהל. שלום.", "נגמרו הדקות שלך להיום. שלום.", "הקש מספר שעות ובסיום סולמית.", "הקש מספר דקות ובסיום סולמית.", "הגישה שלך לקו חסומה. שלום.", "בקשתך עדיין ממתינה לאישור", "הבקשה נשלחה לאישור המנהל", "להפעלה הקש 1. לכיבוי 2.", "נגמרו הדקות שלך להיום", ", ובסיום הקש סולמית.", "אמור את ההנחיה לבוט", "אמור את משפט הפתיחה", "לא זוהה מספר. שלום.", "הגישה שלך לקו חסומה", "ברוכים הבאים לקו. ", "אמור את שם הבוט", "אין עוד רשומות.", " לניהול הקש 0.", "לא זוהה מספר", "אין הודעות.", "אירעה תקלה", "אין הקשה"]].sort((a, b) => b.length - a.length);
   const fileOf = t => String(parseInt(require('crypto').createHash('md5').update(t).digest('hex').slice(0, 12), 16));
   const voiced = new Set();
   // מפרק משפט לחלקים: הקלטה אם קיימת, אחרת הקראה של ימות
   function sound(text) {
+    if (text.startsWith('f-/botrec/')) return [text]; // הקלטת שיחה
     const found = STATIC.find(x => text.includes(x));
     if (!found) return text.trim() ? [say2(text.trim())] : [];
     const i = text.indexOf(found), name = fileOf(found);
