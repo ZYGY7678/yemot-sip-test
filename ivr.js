@@ -51,7 +51,14 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     return transcribeWav(wav);
   }
   async function transcribeWav(wav) {
-    const d = await gem('models/' + (env.SEARCH_MODEL || 'gemini-flash-latest') + ':generateContent', { contents: [{ parts: [{ text: 'תמלל בדיוק את ההקלטה. החזר רק את התמלול.' }, { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }] }] });
+    const body = { contents: [{ parts: [{ text: 'תמלל בדיוק את ההקלטה. החזר רק את התמלול.' }, { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }] }] };
+    // כשהמודל עמוס או לא עונה, עוברים לבא בתור
+    const list = [...new Set([env.SEARCH_MODEL || 'gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'])];
+    let d, fail;
+    for (const model of list) {
+      try { d = await gem('models/' + model + ':generateContent', body); break; } catch (e) { fail = e; log('התמלול נכשל במודל ' + model); }
+    }
+    if (!d) throw fail;
     return (d.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
   }
 
