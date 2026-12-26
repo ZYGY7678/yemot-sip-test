@@ -178,14 +178,13 @@ async function webSearch(c, ws, f) {
   if (CFG.searchWord && !said()) result = 'החיפוש לא בוצע. אמור למתקשר שכדי לחפש עליו לומר את המילה אינטרנט.';
   else if (CFG.searchMax && (c.searches || 0) >= CFG.searchMax) result = 'נגמרה מכסת החיפושים בשיחה הזאת.';
   else {
-    c.searches = (c.searches || 0) + 1;
     c.heard = '';
     log('מחפש באינטרנט');
     const rules = 'ענה בעברית ובקצרה, בתוכן נקי וצנוע בלבד.' + (CFG.searchTopics ? ' מותר לענות רק בנושאים האלה: ' + CFG.searchTopics + '. בכל נושא אחר ענה רק: הנושא חסום.' : '');
     try {
       let r, data;
       for (let i = 0; i < KEYS.length; i++) {
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-flash-latest'}:generateContent`, {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-2.5-flash-lite'}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[c.key % KEYS.length] },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: rules }] }, contents: [{ parts: [{ text: String((f.args || {}).query || '') }] }], tools: [{ google_search: {} }] }),
@@ -193,10 +192,14 @@ async function webSearch(c, ws, f) {
       });
       data = await r.json();
       if (r.ok) break;
+      log(`החיפוש נכשל במפתח (${r.status}): ${data.error?.message || ''}`);
       c.key++;
       }
       if (!r.ok) throw new Error((data.error && data.error.message) || r.status);
       result = data.candidates[0].content.parts.map(p => p.text || '').join('');
+      // רק חיפוש שהצליח נספר במכסת השיחה
+      c.searches = (c.searches || 0) + 1;
+      log('החיפוש הצליח');
     } catch (e) {
       log('שגיאת חיפוש: ' + e.message);
       result = 'החיפוש נכשל.';
