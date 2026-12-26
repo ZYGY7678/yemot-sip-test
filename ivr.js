@@ -303,6 +303,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     c.mood = u.mood;
     c.pref = u.pref;
     c.userName = cleanName(u.name);
+    c.userKey = require('./join').unseal(u.key); // מפתח אישי מהאתר
     c.message = f => message(c, f);
     const apiId = handed.get(phone);
     handed.delete(phone);

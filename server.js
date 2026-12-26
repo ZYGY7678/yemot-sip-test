@@ -183,10 +183,10 @@ async function webSearch(c, ws, f) {
     const rules = 'ענה בעברית ובקצרה, בתוכן נקי וצנוע בלבד.' + (CFG.searchTopics ? ' מותר לענות רק בנושאים האלה: ' + CFG.searchTopics + '. בכל נושא אחר ענה רק: הנושא חסום.' : '');
     try {
       let r, data;
-      for (let i = 0; i < KEYS.length; i++) {
+      for (let i = 0; i < KEYS.length + (c.userKey ? 1 : 0); i++) {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-2.5-flash-lite'}:generateContent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[c.key % KEYS.length] },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': i === 0 && c.userKey ? c.userKey : KEYS[c.key % KEYS.length] },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: rules }] }, contents: [{ parts: [{ text: String((f.args || {}).query || '') }] }], tools: [{ google_search: {} }] }),
         signal: AbortSignal.timeout(20000)
       });
@@ -210,7 +210,7 @@ async function webSearch(c, ws, f) {
 
 function startGemini(c) {
   if (!KEYS.length) { log('חסר GEMINI_API_KEY'); return endCall(c, 'אין מפתח', true); }
-  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEYS[c.key % KEYS.length])}`);
+  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(c.userKey || KEYS[c.key % KEYS.length])}`);
   ws.binaryType = 'arraybuffer';
   c.ws = ws;
   const P = { ...CFG, ...c.pref };
@@ -288,6 +288,12 @@ function startGemini(c) {
     if (!live(c) || c.ws !== ws) return;
     log(`Gemini נסגר: ${e.code} ${e.reason}`);
     if (!c.ready || /quota|exhaust|rate|api key|billing|resource|permission/i.test(e.reason)) {
+      if (c.userKey) {
+        log('המפתח האישי נכשל, עובר למפתחות הקו');
+        c.userKey = '';
+        c.ready = false;
+        return startGemini(c);
+      }
       c.tries = (c.tries || 0) + 1;
       if (c.tries < KEYS.length) {
         c.key++;
@@ -443,7 +449,9 @@ const web = require('./web')({ store: ivr.store, CFG, logs, log, apply: () => {
   MAX_CALL_MS = (CFG.maxMinutes || 5) * 60 * 1000;
 } });
 
-http.createServer((req, res) => (req.url.startsWith('/yemot') ? ivr.api : web)(req, res)).listen(env.PORT || 3000);
+const join = require('./join')({ store: ivr.store, log });
+
+http.createServer((req, res) => (req.url.startsWith('/yemot') ? ivr.api : req.url.split('?')[0] === '/join' ? join : web)(req, res)).listen(env.PORT || 3000);
 
 // השרת החינמי של Render נרדם בלי פניות, ואז הקו לא עונה
 if (env.RENDER_EXTERNAL_URL) setInterval(() => fetch(env.RENDER_EXTERNAL_URL).catch(e => log('שגיאת ער: ' + e.message)), 10 * 60 * 1000);
