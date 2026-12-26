@@ -23,10 +23,22 @@ const PAGE = `<!doctype html>
 <title>הצטרפות לקו</title>
 <style>body{font-family:Arial,sans-serif;background:#f3f4f6;margin:0;padding:16px}main{max-width:420px;margin:auto;background:#fff;padding:20px;border-radius:12px}
 input,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font-size:16px;border:1px solid #ccc;border-radius:8px}
-input[type=checkbox]{width:auto}button{background:#1d4ed8;color:#fff;border:0}#msg{font-weight:bold}a{color:#1d4ed8}</style></head>
+input[type=checkbox]{width:auto}.box{background:#eff6ff;border-radius:8px;padding:4px 14px;margin:12px 0}.safe{background:#ecfdf5;border:2px solid #059669}li{margin:6px 0}button{background:#1d4ed8;color:#fff;border:0}#msg{font-weight:bold}a{color:#1d4ed8}</style></head>
 <body><main>
 <h1>הצטרפות לקו</h1>
-<p>הדביקו מפתח API של Gemini וקבלו 10 דקות שיחה בכל יום.</p>
+<p>קו טלפוני שבו מדברים בקול עם עוזר חכם. מדביקים מפתח API של Gemini, ומקבלים גישה לקו.</p>
+<div class="box safe"><p><strong>🛡️ הקו מסונן</strong><br>הבוט מונחה לדבר בשפה נקייה וצנועה בלבד, גם בחיפוש באינטרנט.</p></div>
+<div class="box"><p><strong>מה מקבלים?</strong></p><ul>
+<li>10 דקות שיחה בכל יום.</li>
+<li>הבוט פונה אליכם בשמכם.</li>
+<li>בחירת קול, סגנון ואורך התשובות.</li>
+<li>חיפוש מידע עדכני ושליחת הודעות למשתמשי הקו.</li>
+</ul></div>
+<div class="box"><p><strong>איך מצטרפים?</strong></p><ol>
+<li>מוציאים מפתח (הקישור בתחתית הדף).</li>
+<li>ממלאים שם ומספר טלפון ומדביקים את המפתח.</li>
+<li>אחרי האישור מתקשרים לקו.</li>
+</ol></div>
 <input id="name" placeholder="השם שלך" maxlength="40">
 <input id="phone" placeholder="מספר הטלפון שממנו תתקשרו" inputmode="tel" dir="ltr">
 <input id="key" type="password" placeholder="מפתח API" autocomplete="off" dir="ltr">
