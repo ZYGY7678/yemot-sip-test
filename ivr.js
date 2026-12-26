@@ -160,6 +160,20 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
   const left = u => (CFG.dailyMinutes || 10) * 60 + day(u).bonus - day(u).used;
 
+  // המכסה מתאפסת בחצות לפי שעון ישראל
+  const resetText = () => {
+    const [, m, d] = today().split('-').map(Number), next = new Date(Date.UTC(+today().slice(0, 4), m - 1, d + 1));
+    return `המכסה תתאפס בחצות, בתאריך ${next.getUTCDate()} לחודש ${next.getUTCMonth() + 1}`;
+  };
+  // באמצע שיחה: הבוט מודיע שנגמר הזמן ואז מנתקים
+  function quotaEnd(c) {
+    if (!c.ready || c.ws?.readyState !== 1) return endCall(c, 'נגמרה המכסה היומית', true);
+    c.mute = true; // שהמתקשר לא יקטע את ההודעה
+    c.out.length = 0;
+    c.ws.send(JSON.stringify({ realtimeInput: { text: `אמור עכשיו למתקשר בדיוק את המשפט הזה ושום דבר נוסף: נגמר לך הזמן להיום. ${resetText()}. שלום.` } }));
+    c.quota = setTimeout(() => endCall(c, 'נגמרה המכסה היומית', true), 10000);
+  }
+
   // שינוי הגדרות בדיבור, באמצע השיחה
   async function change(c, setting, value) {
     const yes = { 'פעיל': true, 'כבוי': false };
@@ -388,9 +402,9 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     const phone = c.phone;
     if (!boss) {
       const now = (await load())[phone] || {};
-      if (left(now) <= 0) return say(c, 'נגמרו הדקות שלך להיום. שלום.');
+      if (left(now) <= 0) return say(c, `נגמרו הדקות שלך להיום. שלום. ${resetText()}`);
       const start = Date.now();
-      c.quota = setTimeout(() => endCall(c, 'נגמרה המכסה היומית', true), left(now) * 1000);
+      c.quota = setTimeout(() => quotaEnd(c), left(now) * 1000);
       c.tape = [];
       c.inQ = [];
       c.onEnd = () => {
@@ -455,7 +469,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       welcome = '';
       if (k === '1') {
         if (!c.web) return talk(c, u, boss);
-        if (!boss && left((await load())[phone] || {}) <= 0) return say(c, 'נגמרו הדקות שלך להיום');
+        if (!boss && left((await load())[phone] || {}) <= 0) return say(c, `נגמרו הדקות שלך להיום. ${resetText()}`);
         ready.set(phone, Date.now());
         handed.set(phone, c.id);
         c.go = 'go_to_folder=/' + c.ext;

@@ -347,7 +347,7 @@ function startMedia(c) {
     }
     if (c.tape) for (const x of m.subarray(12)) c.inQ.push(c.pt === 8 ? alawDec(x) : ulawDec(x));
     if (c.rec) for (const x of m.subarray(12)) c.rec.push(c.pt === 8 ? alawDec(x) : ulawDec(x));
-    if (!c.ready || c.ws.readyState !== 1) return;
+    if (!c.ready || c.mute || c.ws.readyState !== 1) return;
     let start = 12 + (m[0] & 15) * 4;
     if (m[0] & 16) start += 4 + m.readUInt16BE(start + 2) * 4;
     const data = m.subarray(start);
