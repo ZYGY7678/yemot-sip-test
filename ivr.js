@@ -152,9 +152,9 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     const r = await yemot('RunTzintuk', { phones: 'tzl:' + phone, ...(CFG.callerId && { callerId: CFG.callerId }) });
     if (r.responseStatus !== 'OK') throw new Error('צינתוק נכשל: ' + (r.message || r.responseStatus));
   }
-  async function deliver(phone, from, text) {
+  async function deliver(phone, from, text, ring = true) {
     await update(phone, u => ({ msgs: [...(u.msgs || []), { from, text }].slice(-10) }));
-    await tzintuk(phone).catch(e => log(e.message));
+    if (ring) await tzintuk(phone).catch(e => log(e.message));
   }
   const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
   const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
@@ -225,14 +225,17 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       if (!to || !args.text) return 'משתמש או הודעה חסרים.';
       c.draft = { to: to[0], text: String(args.text).slice(0, 500) };
       c.answer = '';
-      return 'הקרא למתקשר את הנמען ואת ההודעה ושאל אם לשלוח. רק אחרי שאישר הפעל send_message.';
+      return 'הקרא למתקשר את שם הנמען ואת ההודעה המלאה: "' + c.draft.text + '". אחר כך שאל: לשלוח ולצנתק אליו, לשלוח בלי צינתוק, או לבטל? רק אחרי שענה הפעל send_message, עם ring לפי תשובתו.';
     }
-    if (!c.draft || !c.answer.trim() || /(^|\s)(לא|אל|בטל)(\s|$|[.,!])/.test(c.answer)) return 'לא נשלח. המתקשר עדיין לא אישר. שאל אותו שוב.';
+    // "לא לצנתק" הוא ויתור על הצינתוק בלבד, ולא ביטול ההודעה
+    const refusal = (c.answer || '').replace(/(לא|אל|בלי)\s+(צריך\s+)?(ל?צנתק|צינתוק)/g, '');
+    if (!c.draft || !c.answer.trim() || /(^|\s)(לא|אל|בטל)(\s|$|[.,!])/.test(refusal)) return 'לא נשלח. המתקשר עדיין לא אישר. שאל אותו שוב.';
     const { to, text } = c.draft;
     c.draft = null;
     const from = all[c.phone]?.name || 'המנהל';
-    await deliver(to, from, text);
-    return 'ההודעה נשלחה.';
+    const ring = args.ring !== false && !/(לא|אל|בלי)\s+(צריך\s+)?(ל?צנתק|צינתוק)/.test(c.answer);
+    await deliver(to, from, text, ring);
+    return ring ? 'ההודעה נשלחה, עם צינתוק לנמען.' : 'ההודעה נשלחה בלי צינתוק.';
   }
 
   const MENU = 'לשיחה עם הבוט הקש 1. לבחירת קול 2. לבחירת מצב רוח 3. לשמיעת הודעות 4. להגדרת צינתוק 5. לבחירת שפה 6. לאורך התשובות 7. לחיפוש באינטרנט 8. לקטיעת הבוט 9. ליצירתיות 10. לזמן המתנה 11. להנחיה אישית 12. לשם הבוט 13. למשפט פתיחה 14.';

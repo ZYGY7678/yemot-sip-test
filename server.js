@@ -232,7 +232,7 @@ function startGemini(c) {
   const msgTools = [
     { name: 'find_user', description: 'חיפוש משתמש בקו לפי שם, לפני שליחת הודעה. שאל את המתקשר אם התכוון לשם שנמצא', parameters: obj({ name: { type: 'STRING' } }) },
     { name: 'prepare_message', description: 'הכנת הודעה אחרי שהמתקשר אישר את הנמען', parameters: obj({ id: { type: 'INTEGER' }, text: { type: 'STRING' } }) },
-    { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהמתקשר אישר' },
+    { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהקראת אותה והמתקשר אישר. ring: האם לצנתק לנמען', parameters: obj({ ring: { type: 'BOOLEAN' } }) },
     { name: 'request_name_change', description: 'שליחת בקשה למנהל לשנות את השם שבו פונים למתקשר. להפעיל רק אחרי שהמתקשר אמר את השם החדש ואישר אותו', parameters: obj({ name: { type: 'STRING' } }) },
     { name: 'read_messages', description: 'קבלת ההודעות שממתינות למתקשר, כדי להקריא אותן' },
     { name: 'change_setting', description: 'שינוי הגדרה לפי בקשת המתקשר. הערכים לכל הגדרה: voice (קול): 1, 2, 3, 4. mood (מצב רוח): רגיל, עצבני, שמח, רגוע, ציני, רשמי. lang (שפה): עברית, אנגלית, יידיש. len (אורך תשובות): קצרה מאוד, קצרה, מפורטת. search (חיפוש באינטרנט), interrupt (אפשרות לקטוע): פעיל, כבוי. temperature (יצירתיות): נמוכה, רגילה, גבוהה. silenceMs (זמן המתנה): קצרה, רגילה, ארוכה. instr (סגנון דיבור או הנחיה אישית), botName (שם הבוט), greeting (משפט פתיחה): טקסט חופשי', parameters: obj({ setting: { type: 'STRING' }, value: { type: 'STRING' } }) }
