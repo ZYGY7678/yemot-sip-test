@@ -325,7 +325,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     let welcome = 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
-      const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss ? ' לניהול הקש 0.' : ''));
+      const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss && c.web ? ' לניהול הקש 0.' : ''));
       welcome = '';
       if (k === '1') {
         if (!c.web) return talk(c, u, boss);
@@ -352,7 +352,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       }
       if (k === '5') await askTz();
       if (Number(k) >= 6 && Number(k) <= 14) await settings(c, u, String(k - 5));
-      if (k === '0' && boss) await admin(c);
+      // ניהול רק דרך התפריט של ימות: בחיוג SIP ישיר אפשר לזייף את מספר המתקשר
+      if (k === '0' && boss && c.web) await admin(c);
     }
   }
 
