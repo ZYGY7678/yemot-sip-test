@@ -216,7 +216,9 @@ function startGemini(c) {
   const msgTools = [
     { name: 'find_user', description: 'חיפוש משתמש בקו לפי שם, לפני שליחת הודעה. שאל את המתקשר אם התכוון לשם שנמצא', parameters: obj({ name: { type: 'STRING' } }) },
     { name: 'prepare_message', description: 'הכנת הודעה אחרי שהמתקשר אישר את הנמען', parameters: obj({ id: { type: 'INTEGER' }, text: { type: 'STRING' } }) },
-    { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהמתקשר אישר' }
+    { name: 'send_message', description: 'שליחת ההודעה שהוכנה, רק אחרי שהמתקשר אישר' },
+    { name: 'read_messages', description: 'קבלת ההודעות שממתינות למתקשר, כדי להקריא אותן' },
+    { name: 'change_setting', description: 'שינוי הגדרה לפי בקשת המתקשר. הערכים לכל הגדרה: voice (קול): 1, 2, 3, 4. mood (מצב רוח): רגיל, עצבני, שמח, רגוע, ציני, רשמי. lang (שפה): עברית, אנגלית, יידיש. len (אורך תשובות): קצרה מאוד, קצרה, מפורטת. search (חיפוש באינטרנט), interrupt (אפשרות לקטוע), tz (צינתוק על הודעה): פעיל, כבוי. temperature (יצירתיות): נמוכה, רגילה, גבוהה. silenceMs (זמן המתנה): קצרה, רגילה, ארוכה. instr (סגנון דיבור או הנחיה אישית), botName (שם הבוט), greeting (משפט פתיחה): טקסט חופשי', parameters: obj({ setting: { type: 'STRING' }, value: { type: 'STRING' } }) }
   ];
   ws.onopen = () => ws.send(JSON.stringify({ setup: {
     model: 'models/' + MODEL,
@@ -229,13 +231,14 @@ function startGemini(c) {
       ...(P.silenceMs && { automaticActivityDetection: { silenceDurationMs: P.silenceMs } }),
       ...(P.interrupt === false && { activityHandling: 'NO_INTERRUPTION' })
     } }),
-    ...(true && { inputAudioTranscription: {} }),
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
       tools: [{ functionDeclarations: [{ name: 'end_call', description: 'ניתוק השיחה' }, ...msgTools, ...(P.search ? [{
         name: 'web_search',
         description: 'חיפוש מידע עדכני באינטרנט' + (CFG.searchWord ? '. להפעיל רק כשהמתקשר אמר את המילה אינטרנט' : ''),
         parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
       }] : [])] }],
-    systemInstruction: { parts: [{ text: PROMPT + (personal ? '\nהעדפות המתקשר (גוברות על הקודמות): ' + personal : '') + (c.mood ? '\nמצב הרוח שלך (במקום כל מצב רוח אחר): ' + c.mood + '. הישאר כך עד סוף השיחה.' : '') + '\nכשהמתקשר נפרד או מבקש לנתק, היפרד והפעל את end_call.' }] }
+    systemInstruction: { parts: [{ text: PROMPT + (personal ? '\nהעדפות המתקשר (גוברות על הקודמות): ' + personal : '') + (c.mood ? '\nמצב הרוח שלך (במקום כל מצב רוח אחר): ' + c.mood + '. הישאר כך עד סוף השיחה.' : '') + (c.history ? '\nהשיחה נמשכת. זה מה שנאמר עד עכשיו:\n' + c.history : '') + '\nכשהמתקשר נפרד או מבקש לנתק, היפרד והפעל את end_call.' }] }
   } }));
   ws.onmessage = e => {
     let m;
@@ -245,18 +248,27 @@ function startGemini(c) {
       log('Gemini מחובר');
       if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה' } }));
       c.greeted = true;
+      if (c.changed) ws.send(JSON.stringify({ realtimeInput: { text: 'ההגדרה שהמתקשר ביקש עודכנה. אשר לו בקצרה.' } }));
+      c.changed = false;
     }
     for (const f of (m.toolCall && m.toolCall.functionCalls) || []) {
       if (f.name === 'end_call') setTimeout(() => endCall(c, 'הבוט ניתק', true), 4000);
       else if (f.name === 'web_search') webSearch(c, ws, f);
       else c.message(f).catch(e => (log('שגיאת הודעה: ' + e.message), 'הפעולה נכשלה.')).then(result => {
         if (live(c) && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
+        // רוב ההגדרות נקבעות בפתיחת החיבור ל-Gemini, ולכן מתחברים מחדש
+        if (c.reload) { clearTimeout(c.reloadTimer); c.reloadTimer = setTimeout(() => reload(c), 500); }
       });
     }
     const s = m.serverContent;
     if (!s) return;
     if (s.inputTranscription) c.answer = (c.answer || '') + s.inputTranscription.text;
     if (s.inputTranscription) c.heard = ((c.heard || '') + s.inputTranscription.text).slice(-300);
+    for (const [who, t] of [['המתקשר', s.inputTranscription], ['אתה', s.outputTranscription]]) {
+      if (!t) continue;
+      if (c.speaker !== who) c.history = (c.history || '') + '\n' + (c.speaker = who) + ': ';
+      c.history = ((c.history || '') + t.text).slice(-2000);
+    }
     if (s.interrupted) c.out.length = 0;
     for (const p of (s.modelTurn && s.modelTurn.parts) || []) {
       if (!p.inlineData) continue;
@@ -282,6 +294,16 @@ function startGemini(c) {
     }
     endCall(c, 'Gemini נסגר', true);
   };
+}
+
+function reload(c) {
+  if (!live(c) || !c.reload) return;
+  log('מחיל הגדרות חדשות');
+  const old = c.ws;
+  Object.assign(c, { reload: false, ready: false, changed: true, tries: 0, speaker: null });
+  c.out.length = 0;
+  startGemini(c);
+  try { old.close(); } catch {}
 }
 
 function startMedia(c) {

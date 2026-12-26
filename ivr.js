@@ -152,9 +152,51 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
   const left = u => (CFG.dailyMinutes || 10) * 60 + day(u).bonus - day(u).used;
 
+  // שינוי הגדרות בדיבור, באמצע השיחה
+  async function change(c, setting, value) {
+    const yes = { 'פעיל': true, 'כבוי': false };
+    const options = {
+      voice: Object.fromEntries(VOICES.map((v, i) => [String(i + 1), v])),
+      mood: Object.fromEntries(MOODS),
+      lang: { 'עברית': 'עברית', 'אנגלית': 'אנגלית', 'יידיש': 'יידיש' },
+      len: { 'קצרה מאוד': 'משפט אחד', 'קצרה': 'עד שלושה משפטים', 'מפורטת': 'מפורט' },
+      search: yes, interrupt: yes, tz: yes,
+      temperature: { 'נמוכה': 0.3, 'רגילה': 1, 'גבוהה': 1.6 },
+      silenceMs: { 'קצרה': 300, 'רגילה': 0, 'ארוכה': 1500 }
+    };
+    let v;
+    if (['instr', 'botName', 'greeting'].includes(setting)) v = value.slice(0, 300);
+    else {
+      const list = options[setting];
+      if (!list) return 'אין הגדרה כזאת.';
+      if (!Object.hasOwn(list, value)) return 'ערך לא מתאים. האפשרויות: ' + Object.keys(list).join(', ');
+      v = list[value];
+    }
+    if (setting === 'voice' || setting === 'mood') {
+      c[setting] = v;
+      await update(c.phone, { [setting]: v });
+    } else if (setting === 'tz') {
+      await update(c.phone, { tz: v });
+      return 'נשמר.';
+    } else {
+      c.pref = { ...c.pref, [setting]: v };
+      await update(c.phone, { pref: c.pref });
+    }
+    // משפט הפתיחה חל רק מהשיחה הבאה
+    if (setting === 'greeting') return 'נשמר, יחול מהשיחה הבאה.';
+    c.reload = true;
+    return 'נשמר.';
+  }
+
   // כלים לשליחת הודעה דרך Gemini
   async function message(c, f) {
     const args = f.args || {};
+    if (f.name === 'change_setting') return change(c, String(args.setting), String(args.value ?? '').trim());
+    if (f.name === 'read_messages') {
+      const msgs = (await load())[c.phone]?.msgs || [];
+      if (msgs.length) await update(c.phone, x => ({ msgs: (x.msgs || []).slice(msgs.length) }));
+      return msgs.length ? msgs : 'אין הודעות.';
+    }
     const all = await load();
     const users = Object.entries(all).filter(([p, u]) => u.status === 'ok' && u.name && p !== c.phone);
     if (ADMIN && ADMIN !== c.phone && !users.some(([p]) => p === ADMIN)) users.push([ADMIN, { name: 'המנהל' }]);
