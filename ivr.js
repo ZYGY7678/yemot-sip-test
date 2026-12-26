@@ -235,7 +235,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       const now = (await load())[phone] || {};
       if (left(now) <= 0) return say(c, 'נגמרו הדקות שלך להיום. שלום.');
       const start = Date.now();
-      c.quota = setTimeout(() => endCall('נגמרה המכסה היומית', true), left(now) * 1000);
+      c.quota = setTimeout(() => endCall(c, 'נגמרה המכסה היומית', true), left(now) * 1000);
       c.onEnd = () => update(phone, x => ({ day: today(), used: day(x).used + Math.ceil((Date.now() - start) / 1000), bonus: day(x).bonus })).catch(e => log('שמירת זמן נכשלה: ' + e.message));
     }
     c.voice = u.voice;
@@ -411,11 +411,11 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const handle = async c => {
     try {
       await run(c);
-      if (!c.ws) endCall('סוף תפריט', true);
+      if (!c.ws) endCall(c, 'סוף תפריט', true);
     } catch (e) {
       if (c.dead) return;
       log('שגיאת תפריט: ' + e.message);
-      endCall('תפריט', true);
+      endCall(c, 'תפריט', true);
     }
   };
   handle.store = store;

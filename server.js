@@ -63,7 +63,9 @@ const sock = dgram.createSocket('udp4');
 const regId = rnd() + '@live';
 const regTag = rnd();
 let cseq = 0, publicHost = '0.0.0.0', publicPort = 5060, challenge = null, authTries = 0, lastReply = 0;
-let call = null;
+const calls = new Map(); // כל השיחות הפעילות, לפי Call-ID
+const MAX_CALLS = Number(env.MAX_CALLS || 6);
+const live = c => calls.get(c.id) === c;
 
 function send(text, port = PORT, host = SERVER) {
   sock.send(Buffer.from(text), port, host, e => e && log('שגיאת שליחה: ' + e.message));
@@ -139,10 +141,9 @@ function stun(rtp) {
 }
 
 // ---------- שיחה ----------
-function endCall(reason, sendBye) {
-  const c = call;
-  if (!c) return;
-  call = null;
+function endCall(c, reason, sendBye) {
+  if (!c || !live(c)) return;
+  calls.delete(c.id);
   c.dead = true;
   clearTimeout(c.quota);
   c.onEnd?.();
@@ -185,13 +186,13 @@ async function webSearch(c, ws, f) {
       for (let i = 0; i < KEYS.length; i++) {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.SEARCH_MODEL || 'gemini-flash-latest'}:generateContent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyIndex % KEYS.length] },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[c.key % KEYS.length] },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: rules }] }, contents: [{ parts: [{ text: String((f.args || {}).query || '') }] }], tools: [{ google_search: {} }] }),
         signal: AbortSignal.timeout(20000)
       });
       data = await r.json();
       if (r.ok) break;
-      keyIndex++;
+      c.key++;
       }
       if (!r.ok) throw new Error((data.error && data.error.message) || r.status);
       result = data.candidates[0].content.parts.map(p => p.text || '').join('');
@@ -200,12 +201,12 @@ async function webSearch(c, ws, f) {
       result = 'החיפוש נכשל.';
     }
   }
-  if (call === c && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
+  if (live(c) && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
 }
 
 function startGemini(c) {
-  if (!KEYS.length) { log('חסר GEMINI_API_KEY'); return endCall('אין מפתח', true); }
-  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEYS[keyIndex % KEYS.length])}`);
+  if (!KEYS.length) { log('חסר GEMINI_API_KEY'); return endCall(c, 'אין מפתח', true); }
+  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(KEYS[c.key % KEYS.length])}`);
   ws.binaryType = 'arraybuffer';
   c.ws = ws;
   const P = { ...CFG, ...c.pref };
@@ -245,10 +246,10 @@ function startGemini(c) {
       c.greeted = true;
     }
     for (const f of (m.toolCall && m.toolCall.functionCalls) || []) {
-      if (f.name === 'end_call') setTimeout(() => call === c && endCall('הבוט ניתק', true), 4000);
+      if (f.name === 'end_call') setTimeout(() => endCall(c, 'הבוט ניתק', true), 4000);
       else if (f.name === 'web_search') webSearch(c, ws, f);
       else c.message(f).catch(e => (log('שגיאת הודעה: ' + e.message), 'הפעולה נכשלה.')).then(result => {
-        if (call === c && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
+        if (live(c) && c.ws === ws && ws.readyState === 1) ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { result } }] } }));
       });
     }
     const s = m.serverContent;
@@ -267,18 +268,18 @@ function startGemini(c) {
   };
   ws.onerror = () => log('שגיאת חיבור ל-Gemini');
   ws.onclose = e => {
-    if (call !== c) return;
+    if (!live(c) || c.ws !== ws) return;
     log(`Gemini נסגר: ${e.code} ${e.reason}`);
     if (!c.ready || /quota|exhaust|rate|api key|billing|resource|permission/i.test(e.reason)) {
       c.tries = (c.tries || 0) + 1;
       if (c.tries < KEYS.length) {
-        keyIndex++;
+        c.key++;
         c.ready = false;
         log('עובר למפתח הבא');
         return startGemini(c);
       }
     }
-    endCall('Gemini נסגר', true);
+    endCall(c, 'Gemini נסגר', true);
   };
 }
 
@@ -320,8 +321,8 @@ function startMedia(c) {
     const gap = Date.now() - tick;
     tick = Date.now();
     if (gap > 60) { c.lags++; c.worst = Math.max(c.worst, gap); }
-    // שיחה תקועה (הניתוק לא הגיע) חוסמת את השיחה הבאה
-    if (call === c && Date.now() - c.lastRtp > 60000) return endCall('אין שמע מהמתקשר', true);
+    // שיחה תקועה (הניתוק לא הגיע) תופסת מקום
+    if (Date.now() - c.lastRtp > 60000) return endCall(c, 'אין שמע מהמתקשר', true);
     // אחרי עיכוב גדול לא שולחים צרור חבילות, כי הוא נזרק בדרך
     if (Date.now() - next > 200) next = Date.now();
     while (Date.now() >= next) {
@@ -342,8 +343,9 @@ function startMedia(c) {
 
 async function invite(msg, from) {
   const id = value(msg, 'Call-ID|i');
-  if (call) {
-    if (call.id === id) { if (call.ok) send(call.ok, from.port, from.address); return; }
+  const old = calls.get(id);
+  if (old) { if (old.ok) send(old.ok, from.port, from.address); return; }
+  if (calls.size >= MAX_CALLS) {
     return send(response(msg, '486 Busy Here', rnd()), from.port, from.address);
   }
   const sdp = msg.split('\r\n\r\n').slice(1).join('\r\n\r\n');
@@ -356,11 +358,13 @@ async function invite(msg, from) {
     return send(response(msg, '488 Not Acceptable Here', rnd()), from.port, from.address);
   }
   log('★ הגיעה שיחה נכנסת ★');
-  const c = call = { keys: [], caller: value(msg, 'From|f'), dtmf: Number((sdp.match(/a=rtpmap:(\d+) telephone-event\/8000/i) || [])[1] || 101), id, invite: msg, from, pt, tag: rnd(), out: [], prev: 0, received: 0, rtp: dgram.createSocket('udp4'), dest: { address: ip, port: Number(m[1]) } };
+  const c = { key: keyIndex++, keys: [], caller: value(msg, 'From|f'), dtmf: Number((sdp.match(/a=rtpmap:(\d+) telephone-event\/8000/i) || [])[1] || 101), id, invite: msg, from, pt, tag: rnd(), out: [], prev: 0, received: 0, rtp: dgram.createSocket('udp4'), dest: { address: ip, port: Number(m[1]) } };
+  calls.set(id, c);
+  log(`שיחות פעילות: ${calls.size}`);
   send(response(msg, '100 Trying', c.tag), from.port, from.address);
   await new Promise(r => c.rtp.bind(0, r));
   const pub = await stun(c.rtp);
-  if (call !== c) return;
+  if (!live(c)) return;
   if (!pub) log('STUN לא ענה');
   const host = pub ? pub.ip : publicHost, port = pub ? pub.port : c.rtp.address().port;
   const answer = [
@@ -372,7 +376,7 @@ async function invite(msg, from) {
   send(c.ok, from.port, from.address);
   let tries = 0;
   c.okTimer = setInterval(() => { if (++tries > 6) clearInterval(c.okTimer); else send(c.ok, from.port, from.address); }, 1000);
-  c.limit = setTimeout(() => endCall('חריגה מזמן השיחה', true), MAX_CALL_MS);
+  c.limit = setTimeout(() => endCall(c, 'חריגה מזמן השיחה', true), MAX_CALL_MS);
   startMedia(c);
   ivr(c);
 }
@@ -382,12 +386,12 @@ sock.on('message', (buf, from) => {
   if (!msg.trim()) return;
   const first = msg.split('\r\n')[0];
   lastReply = Date.now();
-  const same = call && call.id === value(msg, 'Call-ID|i');
-  const reply = status => send(response(msg, status, same ? call.tag : rnd()), from.port, from.address);
-  if (first.startsWith('INVITE')) return invite(msg, from).catch(e => { log('שגיאה: ' + e.message); endCall('שגיאה', true); });
-  if (first.startsWith('ACK')) return same && clearInterval(call.okTimer);
-  if (first.startsWith('BYE')) { reply('200 OK'); if (same) endCall('המתקשר ניתק'); return; }
-  if (first.startsWith('CANCEL')) { reply('200 OK'); if (same) { send(response(call.invite, '487 Request Terminated', call.tag), from.port, from.address); endCall('בוטלה'); } return; }
+  const same = calls.get(value(msg, 'Call-ID|i'));
+  const reply = status => send(response(msg, status, same ? same.tag : rnd()), from.port, from.address);
+  if (first.startsWith('INVITE')) return invite(msg, from).catch(e => { log('שגיאה: ' + e.message); endCall(calls.get(value(msg, 'Call-ID|i')), 'שגיאה', true); });
+  if (first.startsWith('ACK')) return same && clearInterval(same.okTimer);
+  if (first.startsWith('BYE')) { reply('200 OK'); endCall(same, 'המתקשר ניתק'); return; }
+  if (first.startsWith('CANCEL')) { reply('200 OK'); if (same) { send(response(same.invite, '487 Request Terminated', same.tag), from.port, from.address); endCall(same, 'בוטלה'); } return; }
   if (first.startsWith('OPTIONS') || first.startsWith('NOTIFY')) return reply('200 OK');
   if (!first.startsWith('SIP/2.0') || !/CSeq:\s*\d+\s+REGISTER/i.test(msg)) return;
   publicHost = (msg.match(/received=([\d.]+)/i) || [])[1] || publicHost;
