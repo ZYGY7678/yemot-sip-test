@@ -21,45 +21,65 @@ function unseal(sealed) {
 const PAGE = `<!doctype html>
 <html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>הצטרפות לקו</title>
-<style>body{font-family:Arial,sans-serif;background:#f3f4f6;margin:0;padding:16px}main{max-width:420px;margin:auto;background:#fff;padding:20px;border-radius:12px}
-input,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font-size:16px;border:1px solid #ccc;border-radius:8px}
-input[type=checkbox]{width:auto}.box{background:#eff6ff;border-radius:8px;padding:4px 14px;margin:12px 0}.safe{background:#ecfdf5;border:2px solid #059669}li{margin:6px 0}button{background:#1d4ed8;color:#fff;border:0}#msg{font-weight:bold}a{color:#1d4ed8}</style></head>
-<body><main>
-<h1>הצטרפות לקו</h1>
-<p>קו טלפוני שבו מדברים בקול עם עוזר חכם. מדביקים מפתח API של Gemini, ומקבלים גישה לקו.</p>
-<div class="box safe"><p><strong>🛡️ הקו מסונן</strong><br>הבוט מונחה לדבר בשפה נקייה וצנועה בלבד, גם בחיפוש באינטרנט.</p></div>
-<div class="box"><p><strong>מה מקבלים?</strong></p><ul>
-<li>10 דקות שיחה בכל יום.</li>
-<li>הבוט פונה אליכם בשמכם.</li>
-<li>בחירת קול, סגנון ואורך התשובות.</li>
-<li>חיפוש מידע עדכני ושליחת הודעות למשתמשי הקו.</li>
-</ul></div>
-<div class="box"><p><strong>איך מצטרפים?</strong></p><ol>
-<li>מוציאים מפתח (הקישור בתחתית הדף).</li>
-<li>ממלאים שם ומספר טלפון ומדביקים את המפתח.</li>
-<li>אחרי האישור מתקשרים לקו.</li>
-</ol></div>
-<input id="name" placeholder="השם שלך" maxlength="40">
-<input id="phone" placeholder="מספר הטלפון שממנו תתקשרו" inputmode="tel" dir="ltr">
-<input id="key" type="password" placeholder="מפתח API" autocomplete="off" dir="ltr">
-<label><input id="agree" type="checkbox"> אני מסכים שהמפתח יישמר מוצפן במערכת הקו וישמש לשיחות שלי. אפשר לבטל אותו בכל עת ב-Google AI Studio.</label>
-<button id="go">בדיקה והצטרפות</button>
-<p id="msg"></p>
-<p>אין לכם מפתח?</p>
-<p><a href="https://zygy-setup-html.vercel.app/" target="_blank" rel="noopener">להוצאת מפתח לחצו כאן</a></p>
-<p><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">או ישירות באתר של Google</a></p>
+<style>
+:root{color-scheme:light dark;--bg:#eef2ff;--card:#fff;--text:#111827;--soft:#6b7280;--line:#e5e7eb;--main:#4f46e5;--safe:#047857;--safebg:#ecfdf5}
+@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--card:#1e293b;--text:#f1f5f9;--soft:#94a3b8;--line:#334155;--main:#6366f1;--safe:#6ee7b7;--safebg:#064e3b}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+header{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;text-align:center;padding:32px 16px 64px}
+header h1{margin:0;font-size:28px}header p{margin:8px auto 0;max-width:380px}
+.badge{display:inline-block;margin-top:14px;background:#047857;padding:6px 16px;border-radius:99px;font-weight:bold}
+main{max-width:440px;margin:-40px auto 24px;padding:0 14px}
+.card{background:var(--card);border-radius:16px;padding:20px;margin-bottom:14px;box-shadow:0 6px 24px rgba(0,0,0,.12)}
+h2{font-size:19px;margin:0 0 12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.item{border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center;font-size:14px}.item b{display:block;font-size:26px}
+.safe{background:var(--safebg);border:2px solid var(--safe)}.safe h2{color:var(--safe);margin-bottom:4px}.safe p{margin:0}
+ol{margin:0;padding-inline-start:22px}li{margin:6px 0}
+label{display:block;font-size:14px;color:var(--soft);margin:12px 0 4px}
+input{width:100%;padding:13px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit}
+input:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--main);outline-offset:1px}
+.agree{display:flex;gap:10px;align-items:flex-start}.agree input{width:20px;height:20px;flex:none}
+button{width:100%;padding:14px;margin-top:14px;font-size:17px;font-weight:bold;border:0;border-radius:10px;background:var(--main);color:#fff;cursor:pointer}
+button.ghost{background:none;color:var(--main);font-size:14px;padding:6px;margin-top:4px}button:disabled{opacity:.6}
+.link{display:block;text-align:center;padding:13px;border:2px solid var(--main);border-radius:10px;color:inherit;text-decoration:none;font-weight:bold}
+.small{display:block;text-align:center;margin-top:10px;font-size:14px;color:var(--soft)}
+#msg{display:none;padding:12px;border-radius:10px;font-weight:bold;text-align:center;border:2px solid #dc2626}#msg.show{display:block}#msg.ok{border-color:var(--safe);background:var(--safebg)}
+</style></head>
+<body>
+<header><h1>📞 הצטרפות לקו</h1><p>מדברים בקול עם עוזר חכם. מדביקים מפתח Gemini ומקבלים גישה.</p><span class="badge">🛡️ קו מסונן</span></header>
+<main>
+<section class="card"><h2>מה מקבלים?</h2><div class="grid">
+<div class="item"><b>⏱️</b>10 דקות בכל יום</div><div class="item"><b>👋</b>פנייה אישית בשמכם</div>
+<div class="item"><b>🎙️</b>בחירת קול וסגנון</div><div class="item"><b>🔎</b>חיפוש מידע והודעות</div></div></section>
+<section class="card safe"><h2>🛡️ הקו מסונן</h2><p>הבוט מונחה לדבר בשפה נקייה וצנועה בלבד, גם בחיפוש באינטרנט.</p></section>
+<section class="card"><h2>שלב 1: מוציאים מפתח</h2>
+<a class="link" href="https://zygy-setup-html.vercel.app/" target="_blank" rel="noopener">🔑 להוצאת מפתח</a>
+<a class="small" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">או ישירות באתר של Google</a></section>
+<section class="card"><h2>שלב 2: מצטרפים</h2>
+<label for="name">השם שלך</label><input id="name" maxlength="40" autocomplete="name">
+<label for="phone">מספר הטלפון שממנו תתקשרו</label><input id="phone" inputmode="tel" dir="ltr" autocomplete="tel" placeholder="05XXXXXXXX">
+<label for="key">מפתח API</label><input id="key" type="password" dir="ltr" autocomplete="off">
+<button type="button" class="ghost" id="eye">הצגת המפתח</button>
+<label class="agree"><input id="agree" type="checkbox"><span>אני מסכים שהמפתח יישמר מוצפן במערכת הקו וישמש לשיחות שלי. אפשר לבטל אותו בכל עת ב-Google AI Studio.</span></label>
+<button type="button" id="go">בדיקה והצטרפות</button>
+<p id="msg" role="status"></p></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const show = (text, ok) => { $('msg').textContent = text; $('msg').className = 'show' + (ok ? ' ok' : ''); };
+$('eye').onclick = () => {
+  const hidden = $('key').type === 'password';
+  $('key').type = hidden ? 'text' : 'password';
+  $('eye').textContent = hidden ? 'הסתרת המפתח' : 'הצגת המפתח';
+};
 $('go').onclick = async () => {
-  if (!$('agree').checked) return void ($('msg').textContent = 'יש לאשר את שמירת המפתח.');
-  $('go').disabled = true; $('msg').textContent = 'בודק...';
+  if (!$('agree').checked) return show('יש לאשר את שמירת המפתח.');
+  $('go').disabled = true; $('go').textContent = 'בודק...';
   try {
     const r = await fetch('/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('name').value, phone: $('phone').value, key: $('key').value.trim() }) });
-    $('msg').textContent = (await r.json()).message;
+    show((await r.json()).message, r.ok);
     if (r.ok) $('key').value = '';
-  } catch { $('msg').textContent = 'אין תקשורת, נסו שוב.'; }
-  $('go').disabled = false;
+  } catch { show('אין תקשורת, נסו שוב.'); }
+  $('go').disabled = false; $('go').textContent = 'בדיקה והצטרפות';
 };
 </script></body></html>`;
 
