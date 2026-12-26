@@ -416,6 +416,15 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     return startGemini(c);
   }
 
+  // שלוחת צינתוקים אישית בימות: ימות מבקשת את האישור, והמאזין נרשם או מוסר בעצמו
+  async function toTzintuk(c, phone) {
+    const path = `${TZ_FOLDER}/${phone}`;
+    const r = await yemot('UpdateExtension', { path: 'ivr2:/' + path, type: 'tzintuk', list_tzintuk: phone, tzintuk_end: '/' + c.ext });
+    if (r.responseStatus !== 'OK') { log('יצירת שלוחת צינתוק נכשלה: ' + r.message); return false; }
+    c.go = 'go_to_folder=/' + path;
+    return true;
+  }
+
   async function run(c) {
     const phone = phoneOf(c.caller), boss = !!ADMIN && phone === ADMIN;
     log('מתקשר: ' + (phone || c.caller));
@@ -437,6 +446,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     // מי שבחר לדבר בתפריט של ימות עובר ישר לבוט
     if (!c.web && Date.now() - (ready.get(phone) || 0) < 60000) { ready.delete(phone); return talk(c, u, boss); }
     if (boss && u.status !== 'ok') await update(phone, { status: 'ok', name: u.name || 'המנהל' });
+    // בכניסה הראשונה לקו מפנים לאישור הצינתוק של ימות, ובסיומו חוזרים לתפריט
+    if (c.web && !u.tzAsked && await toTzintuk(c, phone)) return update(phone, { tzAsked: true });
     let welcome = (cleanName(u.name) ? `שלום ${cleanName(u.name)}. ` : '') + 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
@@ -468,11 +479,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       if (k === '5') {
         if (!c.web) await say(c, 'להרשמה לצינתוק היכנסו דרך התפריט של ימות.');
         else {
-          // שלוחת צינתוקים אישית בימות: המאזין נרשם או מוסר שם בעצמו
-          const path = `${TZ_FOLDER}/${phone}`;
-          const r = await yemot('UpdateExtension', { path: 'ivr2:/' + path, type: 'tzintuk', list_tzintuk: phone, tzintuk_end: '/' + c.ext });
-          if (r.responseStatus === 'OK') { c.go = 'go_to_folder=/' + path; return; }
-          log('יצירת שלוחת צינתוק נכשלה: ' + r.message);
+          if (await toTzintuk(c, phone)) return;
           await say(c, 'אירעה תקלה');
         }
       }
