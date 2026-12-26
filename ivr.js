@@ -75,6 +75,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
 
   const alive = c => { if (c.dead) throw new Error('נותק'); };
   const sessions = new Map(), ready = new Map();
+  // שיחות ימות שעברו לבוט, ושיחות שהבוט ניתק
+  const handed = new Map(), ended = new Set();
   async function say(c, text) {
     if (c.web) return void c.msgs.push(text);
     alive(c);
@@ -242,6 +244,12 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     c.mood = u.mood;
     c.pref = u.pref;
     c.message = f => message(c, f);
+    const apiId = handed.get(phone);
+    handed.delete(phone);
+    if (apiId) c.onBotEnd = () => {
+      ended.add(apiId);
+      setTimeout(() => ended.delete(apiId), 5 * 60000).unref();
+    };
     return startGemini(c);
   }
 
@@ -281,6 +289,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
         if (!c.web) return talk(c, u, boss);
         if (!boss && left((await load())[phone] || {}) <= 0) return say(c, 'נגמרו הדקות שלך להיום');
         ready.set(phone, Date.now());
+        handed.set(phone, c.id);
         c.go = 'go_to_folder=/' + c.ext;
         return;
       }
@@ -362,6 +371,8 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     const phone = String(q.get('ApiPhone') || '').replace(/\D/g, '').replace(/^972/, '0');
     const bye = t => `id_list_message=${msg(t)}&go_to_folder=hangup`;
     if (q.get('hangup') === 'yes') return 'ok';
+    // הבוט ניתק: כשימות חוזר אלינו מנתקים את השיחה במקום להשמיע תפריט
+    if (ended.delete(String(q.get('ApiCallId') || phone).replace(/\W/g, ''))) return 'go_to_folder=hangup';
     if (!phone) return bye('לא זוהה מספר');
     const u = (await load())[phone];
     if ((ADMIN && phone === ADMIN) || (u?.status === 'ok' && !(u.until > Date.now()))) return menu(q, phone, ext);

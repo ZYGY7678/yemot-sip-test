@@ -147,6 +147,7 @@ function endCall(c, reason, sendBye) {
   c.dead = true;
   clearTimeout(c.quota);
   c.onEnd?.();
+  if (sendBye) c.onBotEnd?.(); // הניתוק מצד הבוט
   log(`השיחה הסתיימה (${reason}). חבילות שמע שהתקבלו: ${c.received}`);
   clearInterval(c.timer);
   log(`עיכובי שרת בשיחה: ${c.lags || 0}, הארוך ביותר: ${c.worst || 0} אלפיות`);
