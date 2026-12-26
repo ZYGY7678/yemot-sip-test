@@ -2,6 +2,7 @@ const env = process.env;
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 const phoneOf = v => (String(v || '').match(/sip:\+?(\d+)@/) || [])[1]?.replace(/^972/, '0') || '';
 const ADMIN = String(env.ADMIN_PHONE || '').replace(/\D/g, '');
+const TZ_FOLDER = (env.TZ_FOLDER || '770').replace(/^\/|\/$/g, ''); // תיקיית שלוחות הצינתוק
 const VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus'];
 const MOODS = [['רגיל', 'ידידותי וענייני'], ['עצבני', 'עצבני וחסר סבלנות, רוטן ומתלונן, בלי קללות'], ['שמח', 'שמח ונלהב'], ['רגוע', 'רגוע ואיטי'], ['ציני', 'ציני ועוקצני'], ['רשמי', 'רשמי ומנומס']];
 // שם לפנייה אישית: בלי תווים מיוחדים, ובלי הודעות כשל של התמלול
@@ -148,16 +149,12 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }
 
   async function tzintuk(phone) {
-    const r = await yemot('RunTzintuk', { phones: phone, ...(CFG.callerId && { callerId: CFG.callerId }) });
+    const r = await yemot('RunTzintuk', { phones: 'tzl:' + phone, ...(CFG.callerId && { callerId: CFG.callerId }) });
     if (r.responseStatus !== 'OK') throw new Error('צינתוק נכשל: ' + (r.message || r.responseStatus));
   }
   async function deliver(phone, from, text) {
-    let ring = false;
-    await update(phone, u => {
-      ring = !!u.tz;
-      return { msgs: [...(u.msgs || []), { from, text }].slice(-10) };
-    });
-    if (ring) await tzintuk(phone).catch(e => log(e.message));
+    await update(phone, u => ({ msgs: [...(u.msgs || []), { from, text }].slice(-10) }));
+    await tzintuk(phone).catch(e => log(e.message));
   }
   const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
   const day = u => (u.day === today() ? { used: u.used || 0, bonus: u.bonus || 0 } : { used: 0, bonus: 0 });
@@ -171,11 +168,12 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       mood: Object.fromEntries(MOODS),
       lang: { 'עברית': 'עברית', 'אנגלית': 'אנגלית', 'יידיש': 'יידיש' },
       len: { 'קצרה מאוד': 'משפט אחד', 'קצרה': 'עד שלושה משפטים', 'מפורטת': 'מפורט' },
-      search: yes, interrupt: yes, tz: yes,
+      search: yes, interrupt: yes,
       temperature: { 'נמוכה': 0.3, 'רגילה': 1, 'גבוהה': 1.6 },
       silenceMs: { 'קצרה': 300, 'רגילה': 0, 'ארוכה': 1500 }
     };
     let v;
+    if (setting === 'tz') return 'להרשמה לצינתוק או להסרה יש להקיש 5 בתפריט הראשי של הקו.';
     if (FREE_TEXT.includes(setting) && !c.boss) return 'ההגדרה הזאת זמינה רק למנהל הקו.';
     if (FREE_TEXT.includes(setting)) v = value.slice(0, 300);
     else {
@@ -187,9 +185,6 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     if (setting === 'voice' || setting === 'mood') {
       c[setting] = v;
       await update(c.phone, { [setting]: v });
-    } else if (setting === 'tz') {
-      await update(c.phone, { tz: v });
-      return 'נשמר.';
     } else {
       c.pref = { ...c.pref, [setting]: v };
       await update(c.phone, { pref: c.pref });
@@ -438,14 +433,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     c.boss = boss;
     // מי שבחר לדבר בתפריט של ימות עובר ישר לבוט
     if (!c.web && Date.now() - (ready.get(phone) || 0) < 60000) { ready.delete(phone); return talk(c, u, boss); }
-    const askTz = async () => {
-      const k = await key(c, 'לקבל צינתוק כשמגיעה לך הודעה? לאישור הקש 1, לסירוב הקש 2.');
-      if (k !== '1' && k !== '2') return;
-      u.tz = k === '1';
-      await update(phone, { tz: u.tz, ...(boss && { status: 'ok', name: u.name || 'המנהל' }) });
-      await say(c, 'נשמר.');
-    };
-    if (u.tz === undefined) await askTz();
+    if (boss && u.status !== 'ok') await update(phone, { status: 'ok', name: u.name || 'המנהל' });
     let welcome = (cleanName(u.name) ? `שלום ${cleanName(u.name)}. ` : '') + 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
@@ -474,7 +462,17 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
         else await say(c, 'אין הודעות.');
         u.msgs = [];
       }
-      if (k === '5') await askTz();
+      if (k === '5') {
+        if (!c.web) await say(c, 'להרשמה לצינתוק היכנסו דרך התפריט של ימות.');
+        else {
+          // שלוחת צינתוקים אישית בימות: המאזין נרשם או מוסר שם בעצמו
+          const path = `${TZ_FOLDER}/${phone}`;
+          const r = await yemot('UpdateExtension', { path: 'ivr2:/' + path, type: 'tzintuk', list_tzintuk: phone, tzintuk_end: '/' + c.ext });
+          if (r.responseStatus === 'OK') { c.go = 'go_to_folder=/' + path; return; }
+          log('יצירת שלוחת צינתוק נכשלה: ' + r.message);
+          await say(c, 'אירעה תקלה');
+        }
+      }
       if (Number(k) >= 6 && Number(k) <= 14) await settings(c, u, String(k - 5));
       // ניהול רק דרך התפריט של ימות: בחיוג SIP ישיר אפשר לזייף את מספר המתקשר
       if (k === '0' && boss && c.web) await admin(c);

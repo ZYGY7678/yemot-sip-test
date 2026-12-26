@@ -48,7 +48,7 @@ function users(all) {
     const row = el('div'); row.className = 'u';
     const banned = u.until > Date.now() ? ' (מורחק עד ' + new Date(u.until).toLocaleString('he-IL') + ')' : '';
     row.append(el('div', (u.name || '') + ' | ' + phone + ' | ' + (STATUS[u.status] || '') + banned + (u.reason ? ' | ' + u.reason : '')));
-    row.append(el('small', 'צינתוק: ' + (u.tz ? 'כן' : 'לא') + ' | דקות שנוצלו: ' + Math.ceil((u.used || 0) / 60) + (u.day ? ' (' + u.day + ')' : '')));
+    row.append(el('small', 'דקות שנוצלו: ' + Math.ceil((u.used || 0) / 60) + (u.day ? ' (' + u.day + ')' : '')));
     for (const m of u.msgs || []) row.append(el('div', 'ממתינה מאת ' + m.from + ': ' + m.text));
     const add = (text, action, ask) => {
       const b = el('button', text);
