@@ -329,10 +329,19 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const record = (name, prompt, id) => `read=${msg(prompt)}=${name},no,record,/botjoin,${id}-${name},no,no,no,1,30`;
   async function heard(path) {
     const what = 'ivr2:' + (path.startsWith('/') ? path : '/' + path) + (/\.wav$/i.test(path) ? '' : '.wav');
-    const r = await fetch('https://www.call2all.co.il/ym/api/DownloadFile?' + new URLSearchParams({ token: KEY || PASS, path: what }), { signal: AbortSignal.timeout(20000) });
-    const wav = Buffer.from(await r.arrayBuffer());
-    if (!r.ok || wav.toString('ascii', 0, 4) !== 'RIFF') throw new Error('הורדת ההקלטה נכשלה: ' + wav.toString().slice(0, 150));
-    return transcribeWav(wav);
+    const download = async token => {
+      const r = await fetch('https://www.call2all.co.il/ym/api/DownloadFile?' + new URLSearchParams({ token, path: what }), { signal: AbortSignal.timeout(20000) });
+      const data = Buffer.from(await r.arrayBuffer());
+      return { ok: r.ok && data.toString('ascii', 0, 4) === 'RIFF', data };
+    };
+    let file = await download(KEY || PASS);
+    // אם ה-token נדחה מנסים עם מספר וסיסמה, כמו בשאר הפניות לימות
+    if (!file.ok && KEY && PASS && /token is invalid/i.test(file.data.toString())) file = await download(PASS);
+    if (!file.ok) throw new Error('הורדת ההקלטה נכשלה (' + what + '): ' + file.data.toString().slice(0, 150));
+    log(`ההקלטה ירדה מימות (${file.data.length} בתים), שולח ל-Gemini לתמלול`);
+    const text = await transcribeWav(file.data);
+    log(text ? 'התמלול התקבל' : 'Gemini החזיר תמלול ריק');
+    return text;
   }
   function menu(q, phone, ext) {
     const id = String(q.get('ApiCallId') || phone).replace(/\W/g, '');
