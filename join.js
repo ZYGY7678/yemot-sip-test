@@ -62,6 +62,10 @@ button.ghost{background:none;color:var(--main);font-size:14px;padding:6px;margin
 <label class="agree"><input id="agree" type="checkbox"><span>אני מסכים שהמפתח יישמר מוצפן במערכת הקו וישמש לשיחות שלי. אפשר לבטל אותו בכל עת ב-Google AI Studio.</span></label>
 <button type="button" id="go">בדיקה והצטרפות</button>
 <p id="msg" role="status"></p></section>
+<section class="card"><h2>כניסת מנהל</h2>
+<label for="code">קוד מנהל</label><input id="code" type="password" dir="ltr" autocomplete="off">
+<button type="button" id="list">הצגת כל מי שהוסיף מפתח</button>
+<ol id="people"></ol></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -80,6 +84,17 @@ $('go').onclick = async () => {
     if (r.ok) $('key').value = '';
   } catch { show('אין תקשורת, נסו שוב.'); }
   $('go').disabled = false; $('go').textContent = 'בדיקה והצטרפות';
+};
+$('list').onclick = async () => {
+  const box = $('people'); box.textContent = 'טוען...';
+  try {
+    const r = await fetch('/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'list', code: $('code').value }) });
+    const d = await r.json();
+    box.textContent = '';
+    if (!r.ok) { box.textContent = d.message; return; }
+    if (!d.people.length) box.textContent = 'אין עדיין נרשמים.';
+    for (const p of d.people) { const li = document.createElement('li'); li.textContent = p.name + ' · ' + p.phone + ' · ' + p.status + (p.joined ? ' · ' + p.joined : ''); box.append(li); }
+  } catch { box.textContent = 'אין תקשורת, נסו שוב.'; }
 };
 </script></body></html>`;
 
@@ -106,6 +121,15 @@ module.exports = ({ store, log }) => {
       let text = '';
       for await (const chunk of req) if ((text += chunk).length > 2000) return fail('בקשה גדולה מדי.');
       const d = JSON.parse(text);
+      if (d.action === 'list') {
+        const h = s => crypto.createHash('sha256').update(String(s)).digest();
+        if (!crypto.timingSafeEqual(h(d.code || ''), h(env.ADMIN_CODE || env.ADMIN_PASSWORD))) return fail('קוד שגוי.', 403);
+        const people = Object.entries(await store.load()).filter(([, u]) => u.key).map(([phone, u]) => ({
+          phone, name: u.name || 'ללא שם', status: u.status === 'banned' || u.until > Date.now() ? 'חסום' : 'פעיל',
+          joined: u.joined ? new Date(u.joined).toLocaleDateString('he-IL', { timeZone: 'Asia/Jerusalem' }) : ''
+        }));
+        return send(200, { people });
+      }
       const phone = String(d.phone || '').replace(/\D/g, '').replace(/^972/, '0');
       const name = String(d.name || '').replace(/[^\p{L}\p{M} '\-׳״]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
       const key = String(d.key || '').trim();
@@ -123,7 +147,7 @@ module.exports = ({ store, log }) => {
       if (u?.key) return fail('למספר הזה כבר רשום מפתח. להחלפה פנו למנהל.', 409);
       if (Object.values(all).some(x => x.keyId === keyId)) return fail('המפתח הזה כבר רשום למספר אחר.', 409);
 
-      await store.update(phone, { name: u?.name || name, status: 'ok', until: 0, key: seal(key), keyId });
+      await store.update(phone, { name: u?.name || name, status: 'ok', until: 0, key: seal(key), keyId, joined: Date.now() });
       log('משתמש חדש או מפתח חדש מהאתר: ' + phone);
       send(200, { message: 'אושר! אפשר להתקשר לקו, 10 דקות בכל יום.' });
     } catch (e) {

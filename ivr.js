@@ -251,9 +251,10 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     }
     if (f.name === 'read_messages') {
       const msgs = (await load())[c.phone]?.msgs || [];
-      if (msgs.length) await update(c.phone, x => ({ msgs: (x.msgs || []).slice(msgs.length) }));
+      if (msgs.length) await update(c.phone, x => ({ msgs: (x.msgs || []).slice(msgs.length), old: [...(x.old || []), ...msgs].slice(-50) }));
       return msgs.length ? msgs : 'אין הודעות.';
     }
+    if (f.name === 'read_old_messages') return (await load())[c.phone]?.old?.slice(-10) || 'אין הודעות ששמעת.';
     const all = await load();
     const users = Object.entries(all).filter(([p, u]) => u.status === 'ok' && u.name && p !== c.phone);
     if (ADMIN && ADMIN !== c.phone && !users.some(([p]) => p === ADMIN)) users.push([ADMIN, { name: 'המנהל' }]);
@@ -519,10 +520,17 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
         if (m) { u.mood = m[1]; await update(phone, { mood: m[1] }); await say(c, 'נשמר.'); }
       }
       if (k === '4') {
-        const msgs = (await load())[phone]?.msgs || [];
+        const me = (await load())[phone] || {}, msgs = me.msgs || [];
         for (const m of msgs) await say(c, `הודעה מאת ${m.from}: ${m.text}`);
-        if (msgs.length) await update(phone, x => ({ msgs: (x.msgs || []).slice(msgs.length) }));
-        else await say(c, 'אין הודעות.');
+        if (msgs.length) await update(phone, x => ({ msgs: (x.msgs || []).slice(msgs.length), old: [...(x.old || []), ...msgs].slice(-50) }));
+        else await say(c, 'אין הודעות חדשות.');
+        const old = [...(me.old || [])].reverse();
+        if (old.length && await key(c, 'להשמעת הודעות ששמעת הקש 1, ליציאה 2.') === '1') {
+          for (const m of old) {
+            await say(c, `הודעה מאת ${m.from}: ${m.text}`);
+            if (await key(c, 'להמשך הקש 1, ליציאה 2.') !== '1') break;
+          }
+        }
         u.msgs = [];
       }
       if (k === '5') {
