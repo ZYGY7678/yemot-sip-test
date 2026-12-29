@@ -2,6 +2,7 @@
   "name": "yemot-sip-live",
   "version": "2.0.0",
   "private": true,
+  "dependencies": { "ffmpeg-static": "^5.2.0" },
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=22" }
 }
