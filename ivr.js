@@ -342,6 +342,45 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     log('הקלטת השיחה נשמרה בימות');
   }
 
+  // שירים שהושמעו: השמע נשמר בימות, והרשימה אצל המשתמש
+  async function saveSong(phone, { id, title, pcm }) {
+    if (!phone) return;
+    const head = Buffer.alloc(44);
+    head.write('RIFF'); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVEfmt ', 8);
+    head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(8000, 24);
+    head.writeUInt32LE(16000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
+    await upload(`ivr2:/botsongs/${id}.wav`, Buffer.concat([head, pcm]));
+    await update(phone, u => ({ songs: [...(u.songs || []).filter(s => s.id !== id), { id, title: String(title).slice(0, 80) }].slice(-30) }));
+    log('השיר נשמר ברשימה');
+  }
+
+  // בשיחת SIP ישירה מורידים את הקובץ מימות ומשמיעים אותו
+  async function playSaved(c, id) {
+    const r = await fetch('https://www.call2all.co.il/ym/api/DownloadFile?' + new URLSearchParams({ token: KEY || PASS, path: `ivr2:/botsongs/${id}.wav` }), { signal: AbortSignal.timeout(60000) });
+    const wav = Buffer.from(await r.arrayBuffer());
+    if (wav.toString('ascii', 0, 4) !== 'RIFF') throw new Error('הורדת השיר מימות נכשלה');
+    const start = wav.indexOf('data') + 8, data = Buffer.alloc((wav.length - start) >> 1);
+    for (let i = 0; i < data.length; i++) data[i] = (c.pt === 8 ? alawEnc : ulawEnc)(wav.readInt16LE(start + i * 2));
+    c.keys.length = 0;
+    c.song = { data, pos: 0 };
+    while (c.song && !c.keys.length) { await sleep(100); alive(c); }
+    c.song = null;
+  }
+
+  async function mySongs(c) {
+    const list = [...((await load())[c.phone]?.songs || [])].reverse();
+    if (!list.length) return say(c, 'עדיין אין שירים ברשימה.');
+    for (let n = 0; n < list.length;) {
+      const name = `שיר ${n + 1} מתוך ${list.length}, ${list[n].title}`;
+      if (c.web) c.msgs.push(name, `f-/botsongs/${list[n].id}`);
+      else { await say(c, name); await playSaved(c, list[n].id); }
+      const a = await key(c, 'להשמעה חוזרת הקש 1, לשיר הבא 2, ליציאה 3.');
+      if (a === '3') return;
+      if (a !== '1') n++;
+    }
+    await say(c, 'אין עוד שירים.');
+  }
+
   async function listen(c, phone) {
     const u = (await load())[phone];
     const recs = [...(u?.recs || [])].reverse();
@@ -501,7 +540,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     let welcome = (cleanName(u.name) ? `שלום ${cleanName(u.name)}. ` : '') + 'ברוכים הבאים לקו. ';
     for (;;) {
       const count = u.msgs?.length || 0;
-      const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + (boss && c.web ? ' לניהול הקש 0.' : ''));
+      const k = await choice(c, welcome + (count ? `יש לך ${count} הודעות חדשות. ` : '') + MENU + ' לשירים ששמעת הקש 15.' + (boss && c.web ? ' לניהול הקש 0.' : ''));
       welcome = '';
       if (k === '1') {
         if (!c.web) return talk(c, u, boss);
@@ -540,6 +579,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
           await say(c, 'אירעה תקלה');
         }
       }
+      if (k === '15') await mySongs(c);
       if (Number(k) >= 6 && Number(k) <= 14) await settings(c, u, String(k - 5));
       // ניהול רק דרך התפריט של ימות: בחיוג SIP ישיר אפשר לזייף את מספר המתקשר
       if (k === '0' && boss && c.web) await admin(c);
@@ -547,7 +587,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   }
 
   const store = {
-    load, update, deliver, tzintuk,
+    load, update, deliver, tzintuk, saveSong,
     addMinutes: (phone, n) => update(phone, x => ({ day: today(), used: day(x).used, bonus: day(x).bonus + n * 60 })),
     remove: phone => (queue = queue.catch(() => {}).then(async () => {
       const all = await load();
@@ -626,7 +666,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const voiced = new Set();
   // מפרק משפט לחלקים: הקלטה אם קיימת, אחרת הקראה של ימות
   function sound(text) {
-    if (text.startsWith('f-/botrec/')) return [text]; // הקלטת שיחה
+    if (/^f-\/bot(rec|songs)\//.test(text)) return [text]; // הקלטת שיחה או שיר שמור
     const found = STATIC.find(x => text.includes(x));
     if (!found) return text.trim() ? [say2(text.trim())] : [];
     const i = text.indexOf(found), name = fileOf(found);

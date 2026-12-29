@@ -247,6 +247,7 @@ function playSong(c, query) {
     const data = Buffer.alloc(found.pcm.length >> 1);
     for (let i = 0; i < data.length; i++) data[i] = enc(found.pcm.readInt16LE(i * 2));
     c.song = { data, pos: 0 };
+    ivr.store.saveSong(c.phone, found).catch(e => log('שמירת השיר נכשלה: ' + e.message));
     log('משמיע שיר');
   }).catch(e => { log('שגיאת שיר: ' + e.message); if (alive()) tell('השמעת השיר נכשלה. אמור זאת למתקשר בקצרה.'); })
     .finally(() => { c.songBusy = false; });

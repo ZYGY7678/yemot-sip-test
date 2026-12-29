@@ -95,7 +95,7 @@ async function findSong(query, keys, log, alive) {
       if (!await approved(await details(video), keys, log)) continue;
       await download(video.id, src);
       await run(ffmpeg, ['-nostdin', '-y', '-i', src, '-vn', '-t', '480', '-ac', '1', '-ar', '8000', '-f', 's16le', pcm]);
-      return { title: video.title, pcm: fs.readFileSync(pcm) };
+      return { id: video.id, title: video.title, pcm: fs.readFileSync(pcm) };
     } catch (e) { log('שגיאת שיר: ' + e.message); }
     finally { for (const f of [src, pcm]) fs.rmSync(f, { force: true }); }
   }
