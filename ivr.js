@@ -10,6 +10,22 @@ const MOODS = [['רגיל', 'ידידותי וענייני'], ['עצבני', 'ע
 const cleanName = n => /^(לא נקלט|לא תומלל)/.test(n || '') ? '' : String(n || '').replace(/[^\p{L}\p{M} '\-׳״]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 // הגדרות בטקסט חופשי, שאפשר להכניס דרכן הנחיה לבוט: למנהל בלבד
 const FREE_TEXT = ['instr', 'botName', 'greeting'];
+// בלי מרכאות ולוכסנים בתוך ערכים, כדי שהקובץ לא יישבר אם ימות מסיר את תו ההגנה
+const packUsers = all => JSON.stringify(all, (k, v) => typeof v === 'string' ? v.replace(/"/g, '״').replace(/\\/g, '/') : v);
+// תיקון מרכאות לא מוגנות: בכל שגיאה מגינים על המרכאה שסגרה את הטקסט מוקדם מדי
+function repairJson(text) {
+  let t = text.replace(/[\x00-\x1f]+/g, ' ');
+  for (let i = 0; i < 200; i++) {
+    try { return JSON.parse(t); }
+    catch (e) {
+      const at = Number((e.message.match(/position (\d+)/) || [])[1]);
+      const q = t.lastIndexOf('"', at - 1);
+      if (!at || q < 0) break;
+      t = t.slice(0, q) + '\\' + t.slice(q);
+    }
+  }
+  return null;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} }) => {
@@ -76,13 +92,25 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   const load = async () => {
     const r = await yemot('GetTextFile');
     if (r.responseStatus !== 'OK' && !/not exist|not found|לא קיים/i.test(r.message || '')) throw new Error('ימות: ' + r.message);
-    return r.contents ? JSON.parse(r.contents) : {};
+    if (!r.contents) return {};
+    try { return JSON.parse(r.contents); }
+    catch (e) {
+      const fixed = repairJson(r.contents);
+      // מגבים את הקובץ הפגום לפני שמשהו נכתב עליו
+      const backup = await yemot('UploadTextFile', { what: 'ivr2:/botusers-bad.txt', contents: r.contents });
+      const at = Number((e.message.match(/position (\d+)/) || [])[1]) || 0;
+      log('קובץ המשתמשים פגום ליד: ' + r.contents.slice(Math.max(0, at - 30), at + 20));
+      if (!fixed || backup.responseStatus !== 'OK') throw new Error('קובץ המשתמשים פגום ולא תוקן אוטומטית');
+      const saved = await yemot('UploadTextFile', { contents: packUsers(fixed) });
+      log(saved.responseStatus === 'OK' ? 'קובץ המשתמשים תוקן, גיבוי ב-botusers-bad.txt' : 'שמירת התיקון נכשלה');
+      return fixed;
+    }
   };
   let queue = Promise.resolve();
   const update = (phone, data) => (queue = queue.catch(() => {}).then(async () => {
     const all = await load();
     all[phone] = { ...all[phone], ...(typeof data === 'function' ? data(all[phone] || {}) : data) };
-    const r = await yemot('UploadTextFile', { contents: JSON.stringify(all) });
+    const r = await yemot('UploadTextFile', { contents: packUsers(all) });
     if (r.responseStatus !== 'OK') throw new Error('שמירה בימות נכשלה: ' + r.message);
   }));
 
@@ -516,7 +544,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
     remove: phone => (queue = queue.catch(() => {}).then(async () => {
       const all = await load();
       delete all[phone];
-      const r = await yemot('UploadTextFile', { contents: JSON.stringify(all) });
+      const r = await yemot('UploadTextFile', { contents: packUsers(all) });
       if (r.responseStatus !== 'OK') throw new Error('מחיקה נכשלה: ' + r.message);
     })),
     readConfig: async () => {
