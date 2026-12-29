@@ -81,7 +81,7 @@ async function approved(info, keys, log) {
 }
 
 // מחזיר { title, pcm } (8kHz, 16bit, מונו) או null
-async function findSong(query, keys, log, alive) {
+async function findSong(query, keys, log, alive, step = () => {}) {
   await ytdlp();
   const ffmpeg = env.FFMPEG_PATH || require('ffmpeg-static');
   const list = await search(query);
@@ -92,11 +92,15 @@ async function findSong(query, keys, log, alive) {
     const base = path.join(DIR, `song-${video.id}-${Date.now()}`);
     const [src, pcm] = ['.src', '.pcm'].map(x => base + x);
     try {
-      if (!await approved(await details(video), keys, log)) continue;
+      step('בודק את השיר');
+      if (!await approved(await details(video), keys, log)) { step('השיר לא אושר, מחפש אחר'); continue; }
+      if (!alive()) break;
+      step('מוריד את השיר');
       await download(video.id, src);
+      step('מכין להשמעה');
       await run(ffmpeg, ['-nostdin', '-y', '-i', src, '-vn', '-t', '480', '-ac', '1', '-ar', '8000', '-f', 's16le', pcm]);
       return { id: video.id, title: video.title, pcm: fs.readFileSync(pcm) };
-    } catch (e) { log('שגיאת שיר: ' + e.message); }
+    } catch (e) { log('שגיאת שיר: ' + e.message); step('ההורדה נכשלה, מנסה שיר אחר'); }
     finally { for (const f of [src, pcm]) fs.rmSync(f, { force: true }); }
   }
   return null;

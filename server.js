@@ -240,7 +240,8 @@ function playSong(c, query) {
   const tell = text => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ realtimeInput: { text } })); };
   const keys = [...new Set([c.userKey, ...KEYS].filter(Boolean))];
   log('מחפש שיר');
-  songs.findSong(query, keys, log, alive).then(found => {
+  const step = text => { if (alive()) tell('עדכון מערכת. אמור למתקשר רק את המילים האלה, בלי להפעיל כלים: ' + text); };
+  songs.findSong(query, keys, log, alive, step).then(found => {
     if (!alive()) return;
     if (!found) return tell('לא נמצא שיר שעבר את הסינון. אמור זאת למתקשר בקצרה.');
     const enc = c.pt === 8 ? alawEnc : ulawEnc;
