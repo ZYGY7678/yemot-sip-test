@@ -264,6 +264,8 @@ function startGemini(c) {
     let m;
     try { m = JSON.parse(typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString()); } catch { return; }
     if (m.setupComplete) {
+      clearTimeout(timer);
+      c.tries = 0;
       c.ready = true;
       log('Gemini מחובר');
       if (!c.greeted) ws.send(JSON.stringify({ realtimeInput: { text: (c.tape ? 'בתחילת דבריך אמור: לידיעתך, השיחה מוקלטת לצורכי בקרה. ' : '') + (c.userName ? 'פנה תחילה אל המתקשר בשמו, ' + c.userName + '. ' : '') + (P.greeting ? 'פתח את השיחה ואמור בדיוק: ' + P.greeting : 'פתח את השיחה בברכה קצרה') } }));
@@ -301,39 +303,41 @@ function startGemini(c) {
     }
   };
   ws.onerror = () => log('שגיאת חיבור ל-Gemini');
-  ws.onclose = e => {
+  // חיבור שנכשל או נתקע בפתיחה מעביר למפתח הבא
+  const failed = reason => {
+    clearTimeout(timer);
     if (!live(c) || c.ws !== ws) return;
-    log(`Gemini נסגר: ${e.code} ${e.reason}`);
-    // אם גוגל דוחה את החיבור בגלל החיפוש, ממשיכים בלעדיו כדי שהקו לא ייפול
-    if (!c.ready && !c.noSearch && (/search|ground|tool/i.test(e.reason) || (c.tries || 0) >= KEYS.length - 1)) {
-      c.noSearch = true;
-      log('מתחבר מחדש בלי חיפוש');
+    log(`Gemini נסגר: ${reason}`);
+    // ניתוק באמצע שיחה (אחרי שהחיבור כבר עבד) מסיים את השיחה
+    if (c.ready) return endCall(c, 'Gemini נסגר', true);
+    const key = c.userKey || KEYS[c.key % KEYS.length];
+    if (c.userKey) {
+      log('המפתח האישי נכשל, עובר למפתחות הקו');
+      c.userKey = '';
       return startGemini(c);
     }
-    if (!c.ready || /quota|exhaust|rate|api key|billing|resource|permission/i.test(e.reason)) {
-      if (c.userKey) {
-        log('המפתח האישי נכשל, עובר למפתחות הקו');
-        c.userKey = '';
-        c.ready = false;
-        return startGemini(c);
-      }
-      const bad = KEYS[c.key % KEYS.length];
-      if (/api key not valid/i.test(e.reason) && KEYS.length > 1) {
-        KEYS.splice(KEYS.indexOf(bad), 1);
-        log('מפתח לא תקין הוצא מהרשימה (מסתיים ב-' + bad.slice(-4) + ')');
-        c.ready = false;
-        return startGemini(c);
-      }
-      c.tries = (c.tries || 0) + 1;
-      if (c.tries < KEYS.length) {
-        c.key++;
-        c.ready = false;
-        log('עובר למפתח הבא');
-        return startGemini(c);
-      }
+    if (/api key not valid/i.test(reason) && KEYS.length > 1) {
+      KEYS.splice(KEYS.indexOf(key), 1);
+      log('מפתח לא תקין הוצא מהרשימה (מסתיים ב-' + key.slice(-4) + ')');
+      return startGemini(c);
     }
-    endCall(c, 'Gemini נסגר', true);
+    c.tries = (c.tries || 0) + 1;
+    // אם גוגל דוחה בגלל החיפוש, או שכל המפתחות נכשלו, מנסים את כולם שוב בלי חיפוש
+    if (!c.noSearch && (/search|ground|tool/i.test(reason) || c.tries >= KEYS.length)) {
+      c.noSearch = true;
+      c.tries = 0;
+      log('מתחבר מחדש בלי חיפוש');
+    } else if (c.tries >= KEYS.length) return endCall(c, 'כל המפתחות נכשלו', true);
+    c.key++;
+    log('עובר למפתח הבא');
+    startGemini(c);
   };
+  const timer = setTimeout(() => {
+    if (c.ready || !live(c) || c.ws !== ws) return;
+    failed('אין תשובה תוך 7 שניות');
+    try { ws.close(); } catch {}
+  }, 7000);
+  ws.onclose = e => failed(`${e.code} ${e.reason}`);
 }
 
 function reload(c) {
