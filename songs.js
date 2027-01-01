@@ -29,8 +29,11 @@ function baseArgs() {
     fs.writeFileSync(file, env.YT_COOKIES, { mode: 0o600 });
     args.push('--cookies', file);
   }
+  // יוטיוב חוסם כתובות של שרתים; פרוקסי ביתי עוקף את זה
+  if (env.YTDLP_PROXY) args.push('--proxy', env.YTDLP_PROXY);
   return args;
 }
+const blocked = msg => /any player response|not a bot|Sign in to confirm|HTTP Error 429/i.test(msg);
 
 async function search(query) {
   const out = await run(YTDLP, [...baseArgs(), '--flat-playlist', '-J', 'ytsearch8:' + query]);
@@ -66,7 +69,7 @@ async function approved(info, keys, log) {
     contents: [{ parts: [{ text: JSON.stringify(info) }] }],
     generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { love: { type: 'BOOLEAN' } }, required: ['love'] } }
   });
-  for (const model of [...new Set([env.SONG_CHECK_MODEL, 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'].filter(Boolean))]) for (const key of keys) {
+  for (const model of [...new Set([env.SONG_CHECK_MODEL, 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash'].filter(Boolean))]) for (const key of keys) {
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body, signal: AbortSignal.timeout(15000) });
@@ -100,7 +103,12 @@ async function findSong(query, keys, log, alive, step = () => {}) {
       step('מכין להשמעה');
       await run(ffmpeg, ['-nostdin', '-y', '-i', src, '-vn', '-t', '480', '-ac', '1', '-ar', '8000', '-f', 's16le', pcm]);
       return { id: video.id, title: video.title, pcm: fs.readFileSync(pcm) };
-    } catch (e) { log('שגיאת שיר: ' + e.message); step('ההורדה נכשלה, מנסה שיר אחר'); }
+    } catch (e) {
+      log('שגיאת שיר: ' + e.message);
+      // חסימה של השרת תחזור גם בשיר הבא, אין טעם להמשיך
+      if (blocked(e.message)) { log('יוטיוב חוסם את השרת. יש להגדיר YTDLP_PROXY או YT_COOKIES'); throw e; }
+      step('ההורדה נכשלה, מנסה שיר אחר');
+    }
     finally { for (const f of [src, pcm]) fs.rmSync(f, { force: true }); }
   }
   return null;

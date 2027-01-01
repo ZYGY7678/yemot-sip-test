@@ -33,12 +33,19 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   async function gem(path, body) {
     let err = 'אין מפתח';
     for (let i = 0; i < KEYS.length; i++) {
+      const key = KEYS[keyNo % KEYS.length];
       try {
-        const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEYS[keyNo % KEYS.length] }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+        const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
         const d = await r.json();
         if (r.ok) return d;
         err = d.error?.message || r.status;
       } catch (e) { err = e.message; }
+      if (/api key not valid/i.test(err) && KEYS.length > 1 && KEYS.includes(key)) {
+        KEYS.splice(KEYS.indexOf(key), 1);
+        log('מפתח לא תקין הוצא מהרשימה (מסתיים ב-' + key.slice(-4) + '). כדאי להסיר אותו מ-GEMINI_API_KEY');
+        i--;
+        continue;
+      }
       keyNo++;
       log(`מפתח נכשל, עובר לבא: ${err}`);
     }
@@ -84,8 +91,15 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
   // מפתח API קודם; אם הוא נדחה ויש מספר וסיסמה, משתמשים בהם
   const KEY = (env.YEMOT_TOKEN || '').trim();
   const PASS = env.YEMOT_USER && env.YEMOT_PASSWORD ? env.YEMOT_USER.trim() + ':' + env.YEMOT_PASSWORD.trim() : '';
+  // תקלת רשת רגעית (fetch failed): מנסים שוב
+  const net = async (url, opt) => {
+    for (let i = 1; ; i++) {
+      try { return await fetch(url, opt()); }
+      catch (e) { if (i >= 3) throw e; await new Promise(r => setTimeout(r, i * 2000)); }
+    }
+  };
   const yemot = async (cmd, p) => {
-    const send = async token => (await fetch('https://www.call2all.co.il/ym/api/' + cmd, { method: 'POST', body: new URLSearchParams({ token, what: 'ivr2:/botusers.txt', ...p }) })).json();
+    const send = async token => (await net('https://www.call2all.co.il/ym/api/' + cmd, () => ({ method: 'POST', body: new URLSearchParams({ token, what: 'ivr2:/botusers.txt', ...p }), signal: AbortSignal.timeout(30000) }))).json();
     const r = await send(KEY || PASS);
     return KEY && PASS && /token is invalid/i.test(r.message || '') ? send(PASS) : r;
   };
@@ -322,7 +336,7 @@ module.exports = ({ KEYS, log, ulawEnc, alawEnc, startGemini, endCall, CFG = {} 
       form.append('path', path);
       form.append('convertAudio', '1');
       form.append('file', new Blob([wav], { type: 'audio/wav' }), path.split('/').pop());
-      return (await fetch('https://www.call2all.co.il/ym/api/UploadFile', { method: 'POST', body: form, signal: AbortSignal.timeout(120000) })).json();
+      return (await net('https://www.call2all.co.il/ym/api/UploadFile', () => ({ method: 'POST', body: form, signal: AbortSignal.timeout(120000) }))).json();
     };
     let r = await send(KEY || PASS);
     if (KEY && PASS && /token is invalid/i.test(r.message || '')) r = await send(PASS);

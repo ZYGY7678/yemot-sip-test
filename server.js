@@ -317,6 +317,13 @@ function startGemini(c) {
         c.ready = false;
         return startGemini(c);
       }
+      const bad = KEYS[c.key % KEYS.length];
+      if (/api key not valid/i.test(e.reason) && KEYS.length > 1) {
+        KEYS.splice(KEYS.indexOf(bad), 1);
+        log('מפתח לא תקין הוצא מהרשימה (מסתיים ב-' + bad.slice(-4) + ')');
+        c.ready = false;
+        return startGemini(c);
+      }
       c.tries = (c.tries || 0) + 1;
       if (c.tries < KEYS.length) {
         c.key++;

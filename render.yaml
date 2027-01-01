@@ -32,5 +32,9 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      - key: YTDLP_PROXY
+        sync: false
+      - key: YT_COOKIES
+        sync: false
       - key: GEMINI_MODEL
         value: gemini-live-1
